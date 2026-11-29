@@ -459,7 +459,7 @@ class CP2KInputBuilder(BaseInputBuilder):
 
 @tool(
     name="build_cp2k_from_cif",
-    description="Convenient top-level builder: Read a crystal CIF file and generate a production-ready CP2K input file.",
+    description="Legacy compatibility helper using CP2KInputBuilder; new plan-bound workflows should call generate_cp2k_input_multiwfn.",
     tags=["simulation", "cp2k"]
 )
 def build_cp2k_from_cif(
@@ -470,9 +470,13 @@ def build_cp2k_from_cif(
     cutoff_ry: int = 400,
     project_name: str = "aimd",
 ) -> Path:
-    """Read a CIF file and output a full CP2K input card (cp2k.inp).
+    """Legacy compatibility API that builds a CP2K input from CIF.
 
-    Refactored from cp2kMD.py (frame and dftgenerate).
+    This function retains its historical signature and builder implementation.
+    For new scientific workflows, use
+    my_sci_toolkit.simulation.multiwfn.generate_cp2k_input_multiwfn with an
+    approved CalculationPlan, explicit KIND definitions and a versioned
+    Multiwfn menu profile. This function is never used as an implicit fallback.
     """
     builder = CP2KInputBuilder(
         project_name=project_name,

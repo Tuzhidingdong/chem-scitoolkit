@@ -1,10 +1,16 @@
-"""CP2K quantum chemistry and molecular dynamics package."""
+"""CP2K quantum chemistry and molecular dynamics package.
+
+The preferred new CIF -> CP2K input workflow is
+generate_cp2k_input_multiwfn(). CP2KInputBuilder remains available for
+compatibility and explicit alternative use.
+"""
 
 from my_sci_toolkit.simulation.cp2k.builder import (
     CP2KInputBuilder,
     build_cp2k_from_cif,
     parse_cif_basic,
 )
+from my_sci_toolkit.simulation.multiwfn.cp2k_input import generate_cp2k_input_multiwfn
 from my_sci_toolkit.simulation.cp2k.colvars import (
     generate_distance_colvar,
     generate_coordination_colvar,
@@ -39,6 +45,7 @@ __all__ = [
     "CP2KInputBuilder",
     "build_cp2k_from_cif",
     "parse_cif_basic",
+    "generate_cp2k_input_multiwfn",
     "generate_distance_colvar",
     "generate_coordination_colvar",
     "generate_metadynamics_free_energy_block",
