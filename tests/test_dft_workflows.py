@@ -151,23 +151,50 @@ def test_cube_coordinate_unit_sign_is_preserved_and_mixed_units_are_rejected(tmp
         read_cube(mixed)
 
 
-def test_vacuum_plateau_and_energy_reference_are_fail_closed():
+def test_vacuum_plateau_and_energy_reference_require_cp2k_source_sign_and_zero():
     plateau=detect_vacuum_plateau(
         [0,1,2,3,4],[1.0,2.0,2.001,2.0,2.001],
         z_min=1,z_max=4,max_spread=0.01,max_abs_slope=0.01,
     )
     assert plateau["passed"]
+    metadata = {
+        "potential_source": "CP2K_V_HARTREE_CUBE",
+        "electronic_method": "QS",
+        "basis_formalism": "GPW",
+        "poisson_solver": "MT",
+        "poisson_periodicity": "NONE",
+        "potential_sign_corrected": True,
+    }
     accepted=validate_vacuum_energy_reference(
         potential_quantity="electrostatic_potential",
-        reference_zero="documented_cp2k_electrostatic_potential_zero",
-        plateau_report=plateau,reference_energy_eV=3.2,
+        reference_zero="isolated_0d_mt_zero_at_infinity",
+        plateau_report=plateau,reference_energy_eV=3.2,**metadata,
     )
     assert accepted["supported"]
+    assert accepted["vacuum_minus_fermi_eV"] == pytest.approx(3.2)
+    assert accepted["plateau_report"]["passed"]
+
+    # A generic Hartree/density cube or an unspecified zero must not pass.
     rejected=validate_vacuum_energy_reference(
         potential_quantity="density",
         reference_zero="unknown",plateau_report=plateau,reference_energy_eV=3.2,
+        **metadata,
     )
     assert not rejected["supported"]
+    bad_sign=validate_vacuum_energy_reference(
+        potential_quantity="electrostatic_potential",
+        reference_zero="isolated_0d_mt_zero_at_infinity",
+        plateau_report=plateau,reference_energy_eV=3.2,
+        **{**metadata, "potential_sign_corrected": False},
+    )
+    assert not bad_sign["supported"]
+    missing_source=validate_vacuum_energy_reference(
+        potential_quantity="electrostatic_potential",
+        reference_zero="isolated_0d_mt_zero_at_infinity",
+        plateau_report=plateau,reference_energy_eV=3.2,
+        poisson_solver="MT",poisson_periodicity="NONE",potential_sign_corrected=True,
+    )
+    assert not missing_source["supported"]
 
     unstable = detect_vacuum_plateau(
         [0, 1, 2, 3, 4], [1.0, 1.4, 1.8, 2.2, 2.6],
@@ -176,8 +203,8 @@ def test_vacuum_plateau_and_energy_reference_are_fail_closed():
     assert not unstable["passed"]
     no_plateau = validate_vacuum_energy_reference(
         potential_quantity="electrostatic_potential",
-        reference_zero="documented_cp2k_electrostatic_potential_zero",
-        plateau_report=unstable, reference_energy_eV=3.2,
+        reference_zero="isolated_0d_mt_zero_at_infinity",
+        plateau_report=unstable, reference_energy_eV=3.2,**metadata,
     )
     assert not no_plateau["supported"]
     with pytest.raises(ValueError, match="finite"):
