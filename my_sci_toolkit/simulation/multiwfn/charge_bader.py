@@ -14,11 +14,31 @@ from my_sci_toolkit.simulation.multiwfn.runner import (
     MultiwfnRunner,
     validate_scalar_density_cube,
     validate_wavefunction_file,
+    bind_menu_commands,
 )
 
 
 _WAVEFUNCTION_EXTENSIONS = {".wfn", ".wfx", ".molden", ".fchk", ".fch", ".mwfn"}
 _CUBE_EXTENSIONS = {".cube", ".cub"}
+
+
+def _source_provenance(
+    cp2k_input_file: Optional[str | Path],
+    cp2k_output_file: Optional[str | Path],
+) -> Optional[Dict[str, str | Path]]:
+    if cp2k_input_file is None or cp2k_output_file is None:
+        return None
+    return {
+        "original_cp2k_input": cp2k_input_file,
+        "original_cp2k_output": cp2k_output_file,
+    }
+
+
+def _missing_source_provenance() -> Dict[str, Any]:
+    return {
+        "status": "PARAMETER_NOT_CONFIGURED",
+        "message": "Both source_cp2k_input and source_cp2k_output are required for reproducible post-processing provenance.",
+    }
 
 
 def _input_error(path: str | Path, accepted: set[str]) -> Optional[Dict[str, Any]]:
@@ -55,6 +75,8 @@ def run_bader_charge_analysis(
     density_kind: Optional[str] = None,
     output_dir: Optional[str | Path] = None,
     timeout_sec: int = 300,
+    source_cp2k_input: Optional[str | Path] = None,
+    source_cp2k_output: Optional[str | Path] = None,
 ) -> Dict[str, Any]:
     """Run genuine density-basin (QTAIM/Bader) integration from an electron-density cube.
 
@@ -65,6 +87,8 @@ def run_bader_charge_analysis(
     invalid = _input_error(cube_file, _CUBE_EXTENSIONS)
     if invalid:
         return invalid
+    if _source_provenance(source_cp2k_input, source_cp2k_output) is None:
+        return _missing_source_provenance()
     if not expected_multiwfn_version:
         return {"status": "PARAMETER_NOT_CONFIGURED", "message": "expected_multiwfn_version is required to bind the Bader menu profile to an installed release."}
     if density_kind not in {"electron_density", "total_electron_density", "valence_electron_density"}:
@@ -90,6 +114,7 @@ def run_bader_charge_analysis(
         success_markers=["basin"],
         workflow="bader-density-basin",
         effective_configuration={"method": "QTAIM density-basin integration", "density_kind": density_kind, "expected_multiwfn_version": expected_multiwfn_version, "menu_commands": list(menu_commands)},
+        provenance_files=_source_provenance(source_cp2k_input, source_cp2k_output),
     )
     result["analysis_method"] = "true_bader_density_basin"
     result["result_representation"] = "raw_multiwfn_console_report_not_yet_parsed"
@@ -105,6 +130,8 @@ def run_hirshfeld_charge_analysis(
     multiwfn_path: Optional[str | Path] = None,
     output_dir: Optional[str | Path] = None,
     timeout_sec: int = 300,
+    source_cp2k_input: Optional[str | Path] = None,
+    source_cp2k_output: Optional[str | Path] = None,
 ) -> Dict[str, Any]:
     """Run a user-approved, version-specific Hirshfeld menu profile.
 
@@ -114,6 +141,8 @@ def run_hirshfeld_charge_analysis(
     invalid = _input_error(wavefunction_file, _WAVEFUNCTION_EXTENSIONS)
     if invalid:
         return invalid
+    if _source_provenance(source_cp2k_input, source_cp2k_output) is None:
+        return _missing_source_provenance()
     if not expected_multiwfn_version:
         return {"status": "PARAMETER_NOT_CONFIGURED", "message": "expected_multiwfn_version is required for the Hirshfeld menu profile."}
     if not menu_commands or not expected_outputs:
@@ -130,6 +159,7 @@ def run_hirshfeld_charge_analysis(
         expected_outputs=expected_outputs,
         workflow="hirshfeld-charge",
         effective_configuration={"method": "Hirshfeld population analysis", "expected_multiwfn_version": expected_multiwfn_version, "menu_commands": list(menu_commands)},
+        provenance_files=_source_provenance(source_cp2k_input, source_cp2k_output),
     )
     result["analysis_method"] = "hirshfeld"
     result["must_not_be_interpreted_as"] = "true_bader_density_basin"
@@ -146,11 +176,17 @@ def run_esp_surface_analysis(
     output_dir: Optional[str | Path] = None,
     output_name: str = "surf.cub",
     timeout_sec: int = 300,
+    source_cp2k_input: Optional[str | Path] = None,
+    source_cp2k_output: Optional[str | Path] = None,
 ) -> Dict[str, Any]:
     """Export Multiwfn electrostatic potential mapped on the molecular surface."""
     invalid = _input_error(wfn_or_fchk, _WAVEFUNCTION_EXTENSIONS)
     if invalid:
         return invalid
+    if _source_provenance(source_cp2k_input, source_cp2k_output) is None:
+        return _missing_source_provenance()
+    if not expected_multiwfn_version:
+        return {"status": "PARAMETER_NOT_CONFIGURED", "message": "expected_multiwfn_version is required for the ESP menu profile."}
     if Path(output_name).name != output_name or not output_name.casefold().endswith((".cube", ".cub")):
         return {"status": "INPUT_INVALID", "message": "output_name must be a cube filename without a directory component."}
     try:
@@ -161,9 +197,18 @@ def run_esp_surface_analysis(
         return {"status": "PARAMETER_NOT_CONFIGURED", "message": "surface_isodensity must be an explicit positive value in atomic units."}
     if not menu_commands:
         return {"status": "UNSUPPORTED_WORKFLOW", "message": "Supply the installed-version ESP menu profile; the legacy indices are not assumed."}
+    bound_commands, missing = bind_menu_commands(
+        menu_commands, {"surface_isodensity": format(isodensity_value, ".12g")}
+    )
+    if missing:
+        return {
+            "status": "PARAMETER_NOT_CONFIGURED",
+            "message": "ESP menu profile must contain the {surface_isodensity} placeholder.",
+            "missing_menu_parameters": missing,
+        }
     result = MultiwfnRunner(multiwfn_path).run_commands(
         input_file=wfn_or_fchk,
-        commands=list(menu_commands),
+        commands=bound_commands,
         output_dir=output_dir,
         timeout_sec=timeout_sec,
         expected_version=expected_multiwfn_version,
@@ -171,6 +216,7 @@ def run_esp_surface_analysis(
         output_validators={output_name: "cube"},
         workflow="esp-surface",
         effective_configuration={"export": output_name, "surface_isodensity_au": isodensity_value, "menu_commands": list(menu_commands)},
+        provenance_files=_source_provenance(source_cp2k_input, source_cp2k_output),
     )
     result["analysis_method"] = "electrostatic_potential_on_surface"
     result["visual_interpretation"] = "not performed by this wrapper"
@@ -187,11 +233,15 @@ def generate_elf_grid(
     output_dir: Optional[str | Path] = None,
     output_name: str = "ELF.cub",
     timeout_sec: int = 300,
+    source_cp2k_input: Optional[str | Path] = None,
+    source_cp2k_output: Optional[str | Path] = None,
 ) -> Dict[str, Any]:
     """Generate an ELF scalar cube from a wavefunction-bearing file."""
     invalid = _input_error(fchk_file, _WAVEFUNCTION_EXTENSIONS)
     if invalid:
         return invalid
+    if _source_provenance(source_cp2k_input, source_cp2k_output) is None:
+        return _missing_source_provenance()
     if not expected_multiwfn_version:
         return {"status": "PARAMETER_NOT_CONFIGURED", "message": "expected_multiwfn_version is required for the ELF menu profile."}
     if isinstance(grid_quality, bool) or grid_quality not in {1, 2, 3}:
@@ -200,9 +250,18 @@ def generate_elf_grid(
         return {"status": "INPUT_INVALID", "message": "output_name must be a cube filename without a directory component."}
     if not menu_commands:
         return {"status": "UNSUPPORTED_WORKFLOW", "message": "Supply the installed-version ELF menu profile; the legacy indices are not assumed."}
+    bound_commands, missing = bind_menu_commands(
+        menu_commands, {"grid_quality": str(int(grid_quality))}
+    )
+    if missing:
+        return {
+            "status": "PARAMETER_NOT_CONFIGURED",
+            "message": "ELF menu profile must contain the {grid_quality} placeholder.",
+            "missing_menu_parameters": missing,
+        }
     result = MultiwfnRunner(multiwfn_path).run_commands(
         input_file=fchk_file,
-        commands=list(menu_commands),
+        commands=bound_commands,
         output_dir=output_dir,
         timeout_sec=timeout_sec,
         expected_version=expected_multiwfn_version,
@@ -210,6 +269,7 @@ def generate_elf_grid(
         output_validators={output_name: "cube"},
         workflow="elf-grid",
         effective_configuration={"grid_quality": grid_quality, "export": output_name, "expected_multiwfn_version": expected_multiwfn_version, "menu_commands": list(menu_commands)},
+        provenance_files=_source_provenance(source_cp2k_input, source_cp2k_output),
     )
     result["analysis_method"] = "electron_localization_function"
     return result

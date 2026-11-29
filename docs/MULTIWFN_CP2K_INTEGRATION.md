@@ -291,3 +291,20 @@ file in this environment. The MT cell-size warning is documented as a required
 scientific check by the CalculationPlan owner; the toolkit currently records
 the requested cell and Poisson options but does not infer a safe cell margin
 from a CIF on its own.
+
+
+## Version-specific menu parameter binding
+
+Analysis menu profiles are not arbitrary numeric strings detached from the wrapper arguments. The toolkit substitutes required single-line placeholders into the approved menu profile before launching Multiwfn:
+
+- ESP surface profile: `{surface_isodensity}` (atomic units).
+- ELF profile: `{grid_quality}` (1, 2 or 3).
+- LDOS profile: `{atom_index}` (one-based).
+- COHP / COOP / IBSI profile: `{fragment_1}`, `{fragment_2}` and `{energy_range}`.
+
+A profile missing one of its required placeholders returns `PARAMETER_NOT_CONFIGURED`. Multi-line values and menu lines are rejected to prevent a scientific parameter from injecting additional menu answers. The wrapper records both the template menu sequence and the actual bound command sequence through the Multiwfn run record. The menu sequence itself remains version-specific and must be checked against the exact installed release before it is used.
+
+
+## CP2K source-file provenance required for post-processing
+
+All high-level post-processing wrappers require both `source_cp2k_input` and `source_cp2k_output` in addition to the immediate Multiwfn analysis input (density Cube or wavefunction file). These two paths must name existing regular files. The runner records each source role, path, byte size and SHA-256 in the same run record as the Multiwfn input, menu commands, stdout/stderr, return code and analysis outputs. Missing CP2K provenance returns `PARAMETER_NOT_CONFIGURED`; missing/unreadable source files return `INPUT_INVALID`. This links a Bader/ELF/ESP/DOS/charge result back to the CP2K input and output that produced the intermediate electronic-structure data.

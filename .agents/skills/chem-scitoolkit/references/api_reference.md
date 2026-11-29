@@ -129,3 +129,7 @@ Available post-processing wrappers are `run_bader_charge_analysis`, `run_hirshfe
 - Each print block is explicitly set to section parameter `ON`; no output is assumed from a bare empty print subsection.
 - For CP2K 2025.2 finite-system MT, provide the approved cell dimensions. The manual restricts MT to 0D/2D and warns that the cell must not be smaller than twice the cluster size. The package records the selected cell but does not infer or approve the minimum cell margin.
 
+
+- Menu profiles for ESP/ELF/LDOS/fragment bonding bind explicit scientific arguments with placeholders `{surface_isodensity}`, `{grid_quality}`, `{atom_index}`, `{fragment_1}`, `{fragment_2}`, and `{energy_range}`. Required placeholders are enforced before launch. Multiwfn's run record stores the actual substituted sequence.
+
+- All CP2K-derived post-processing functions accept `source_cp2k_input` and `source_cp2k_output`. Both are required for reproducible results; the runner records role, path, size and SHA-256 for each, alongside the immediate Multiwfn input. Missing source lineage returns `PARAMETER_NOT_CONFIGURED`.

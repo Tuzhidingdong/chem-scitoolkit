@@ -17,6 +17,44 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 from my_sci_toolkit.simulation.base import BaseRunner
 
 
+def bind_menu_commands(
+    commands: Sequence[str],
+    parameters: Mapping[str, Any],
+) -> tuple[Optional[List[str]], List[str]]:
+    """Render required placeholders in a version-specific Multiwfn menu profile.
+
+    Each scientific/workflow parameter must appear in the supplied template as
+    a placeholder such as {atom_index} or {surface_isodensity}. Values are
+    single-line tokens, preventing a parameter from injecting extra menu lines.
+    """
+    if not commands or any(not isinstance(command, str) for command in commands):
+        return None, sorted(parameters)
+    replacements: Dict[str, str] = {}
+    for key, value in parameters.items():
+        rendered_value = str(value)
+        if not rendered_value or any(char in rendered_value for char in ("\n", "\r", "\x00")):
+            return None, [key]
+        replacements["{" + key + "}"] = rendered_value
+
+    rendered_commands: List[str] = []
+    used = set()
+    for command in commands:
+        if any(char in command for char in ("\n", "\r", "\x00")):
+            return None, ["MENU_COMMAND_MUST_BE_SINGLE_LINE"]
+        rendered = command
+        for token, value in replacements.items():
+            if token in rendered:
+                rendered = rendered.replace(token, value)
+                used.add(token[1:-1])
+        if "{" in rendered or "}" in rendered:
+            return None, ["UNKNOWN_MENU_PLACEHOLDER"]
+        rendered_commands.append(rendered)
+    missing = sorted(set(parameters) - used)
+    if missing:
+        return None, missing
+    return rendered_commands, []
+
+
 STATUSES = {
     "SUCCESS",
     "EXECUTABLE_NOT_FOUND",
@@ -342,6 +380,7 @@ class MultiwfnRunner(BaseRunner):
         stdout_is_result: bool = False,
         workflow: str = "custom",
         effective_configuration: Optional[Mapping[str, Any]] = None,
+        provenance_files: Optional[Mapping[str, str | Path]] = None,
         append_quit: bool = True,
     ) -> Dict[str, Any]:
         """Execute a version-specific menu sequence using Multiwfn's -silent mode.
@@ -364,11 +403,30 @@ class MultiwfnRunner(BaseRunner):
             return self._failure("INPUT_INVALID", "timeout_sec must be a positive integer.")
         if expected_version is not None and not str(expected_version).strip():
             return self._failure("PARAMETER_NOT_CONFIGURED", "expected_version cannot be blank.")
+        provenance_artifacts = []
+        for role, provenance_path in (provenance_files or {}).items():
+            source_artifact = Path(provenance_path).expanduser().resolve()
+            if not str(role).strip() or not source_artifact.is_file() or source_artifact.is_symlink():
+                return self._failure(
+                    "INPUT_INVALID",
+                    f"Provenance source {role!r} must be an existing regular file.",
+                    provenance_file=str(source_artifact),
+                )
+            provenance_artifacts.append({
+                "role": str(role),
+                "path": str(source_artifact),
+                "sha256": sha256_file(source_artifact),
+                "size_bytes": source_artifact.stat().st_size,
+            })
         if not self.executable_path:
             return self._failure(
                 "EXECUTABLE_NOT_FOUND",
                 "Multiwfn was not found; set MULTIWFN_EXECUTABLE or provide multiwfn_path.",
                 input_file=str(source),
+                input_files=[
+                    {"role": "analysis_input", "path": str(source), "sha256": sha256_file(source)},
+                    *provenance_artifacts,
+                ],
             )
 
         base_dir = Path(output_dir).expanduser().resolve() if output_dir else source.parent / "multiwfn_runs"
@@ -383,7 +441,10 @@ class MultiwfnRunner(BaseRunner):
                     "status": version_probe.get("status", "PROCESS_FAILED"),
                     "message": "Multiwfn menu execution was blocked because read-only version preflight did not succeed.",
                     "version_probe": version_probe,
-                    "input_files": [{"path": str(source), "sha256": sha256_file(source)}],
+                    "input_files": [
+                        {"role": "analysis_input", "path": str(source), "sha256": sha256_file(source)},
+                        *provenance_artifacts,
+                    ],
                     "workflow": workflow,
                     "command_sequence": list(commands),
                     "expected_multiwfn_version": expected_version,
@@ -393,7 +454,10 @@ class MultiwfnRunner(BaseRunner):
                     "status": "UNSUPPORTED_WORKFLOW",
                     "message": f"Installed Multiwfn version {version_probe.get('tool_version')!r} does not match required menu profile version {expected_version!r}; no menu commands were executed.",
                     "version_probe": version_probe,
-                    "input_files": [{"path": str(source), "sha256": sha256_file(source)}],
+                    "input_files": [
+                        {"role": "analysis_input", "path": str(source), "sha256": sha256_file(source)},
+                        *provenance_artifacts,
+                    ],
                     "workflow": workflow,
                     "command_sequence": list(commands),
                     "expected_multiwfn_version": expected_version,
@@ -409,7 +473,10 @@ class MultiwfnRunner(BaseRunner):
             "tool_path": str(self.executable_path),
             "tool_version": None,
             "workflow": workflow,
-            "input_files": [{"path": str(source), "sha256": sha256_file(source), "size_bytes": source.stat().st_size}],
+            "input_files": [
+                {"role": "analysis_input", "path": str(source), "sha256": sha256_file(source), "size_bytes": source.stat().st_size},
+                *provenance_artifacts,
+            ],
             "command": command,
             "command_sequence": list(commands),
             "effective_configuration": dict(effective_configuration or {}),

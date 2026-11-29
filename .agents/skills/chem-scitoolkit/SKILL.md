@@ -179,3 +179,7 @@ fit_result = fit_peaks(x_data, corrected_y, model="voigt", peak_guesses=[520.0, 
 - For **PSOLVER=MT**, consult the CP2K 2025.2 POISSON reference: MT is intended for 0D/2D and CP2K warns that results are wrong if the cell is smaller than twice the cluster size. The current API records the explicitly supplied cell and solver but does not infer/approve the cell margin; the CalculationPlan must carry that scientific geometry check.
 - Multiwfn menu availability can differ by release. A wrapper returning **UNSUPPORTED_WORKFLOW** is preferable to guessing menu indices. See the integration guide for real-binary acceptance boundaries.
 
+
+- Versioned Multiwfn post-processing menu profiles must use the wrapper placeholders: `{surface_isodensity}`, `{grid_quality}`, `{atom_index}`, or `{fragment_1}` / `{fragment_2}` / `{energy_range}` as appropriate. Missing placeholders stop with `PARAMETER_NOT_CONFIGURED`; multi-line menu values are rejected. The runner records the resulting command sequence.
+
+- Every CP2K-derived Multiwfn post-processing call must supply both `source_cp2k_input` and `source_cp2k_output`; the runner validates the files and records both SHA-256 values alongside the immediate analysis-input hash. Missing lineage is not reported as a complete successful analysis.

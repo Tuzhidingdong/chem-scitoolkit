@@ -321,7 +321,7 @@ def _apply_config(
     atom_kind_labels: Optional[Sequence[str]],
 ) -> Dict[str, Any]:
     global_section = _section(tree, "GLOBAL")
-    _set_keyword(global_section, "PROJECT", config["project_name"])
+    _set_keyword(global_section, "PROJECT_NAME", config["project_name"])
     _set_keyword(global_section, "RUN_TYPE", str(config["run_type"]).upper())
     _set_keyword(global_section, "PRINT_LEVEL", config["print_level"])
 
@@ -533,7 +533,7 @@ def _validate_final_ast(
     expected_coordinates: Optional[Sequence[tuple[str, tuple[float, float, float]]]] = None,
 ) -> Dict[str, Any]:
     global_section = _section(tree, "GLOBAL")
-    if str(global_section.get("PROJECT", "")) != str(config["project_name"]):
+    if str(global_section.get("PROJECT_NAME", "")) != str(config["project_name"]):
         raise ValueError("Final PROJECT differs from the approved CalculationPlan")
     if str(global_section.get("RUN_TYPE", "")).upper() != str(config["run_type"]).upper():
         raise ValueError("Final RUN_TYPE differs from the approved CalculationPlan")
@@ -558,7 +558,7 @@ def _validate_final_ast(
         raise ValueError("Final cell periodicity differs from the approved CalculationPlan")
     if str(poisson.get("PERIODIC", "")).upper() != str(config["poisson_periodicity"]).upper():
         raise ValueError("Final Poisson periodicity differs from the approved CalculationPlan")
-    if str(poisson.get("PSOLVER", "")).upper() != str(config["poisson_solver"]).upper():
+    if str(poisson.get("POISSON_SOLVER", "")).upper() != str(config["poisson_solver"]).upper():
         raise ValueError("Final Poisson solver differs from the approved CalculationPlan")
     expected_cell = config["cell"]
     for keyword, values in (

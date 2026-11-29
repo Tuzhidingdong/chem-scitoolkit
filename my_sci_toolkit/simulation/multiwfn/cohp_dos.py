@@ -4,10 +4,29 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Dict, Optional, Sequence
 
-from my_sci_toolkit.simulation.multiwfn.runner import MultiwfnRunner, validate_wavefunction_file
+from my_sci_toolkit.simulation.multiwfn.runner import MultiwfnRunner, bind_menu_commands, validate_wavefunction_file
 
 
 _WAVEFUNCTION_EXTENSIONS = {".wfn", ".wfx", ".molden", ".fchk", ".fch", ".mwfn"}
+
+
+def _source_provenance(
+    cp2k_input_file: Optional[str | Path],
+    cp2k_output_file: Optional[str | Path],
+) -> Optional[Dict[str, str | Path]]:
+    if cp2k_input_file is None or cp2k_output_file is None:
+        return None
+    return {
+        "original_cp2k_input": cp2k_input_file,
+        "original_cp2k_output": cp2k_output_file,
+    }
+
+
+def _missing_source_provenance() -> Dict[str, Any]:
+    return {
+        "status": "PARAMETER_NOT_CONFIGURED",
+        "message": "Both source_cp2k_input and source_cp2k_output are required for reproducible post-processing provenance.",
+    }
 
 
 def _validate_wavefunction_file(path: str | Path) -> Optional[Dict[str, Any]]:
@@ -43,6 +62,8 @@ def calculate_cohp_fragments(
     output_dir: Optional[str | Path] = None,
     timeout_sec: int = 300,
     bonding_method: str = "COHP",
+    source_cp2k_input: Optional[str | Path] = None,
+    source_cp2k_output: Optional[str | Path] = None,
 ) -> Dict[str, Any]:
     """Run a caller-approved version-specific COHP/COOP/IBSI workflow.
 
@@ -53,6 +74,8 @@ def calculate_cohp_fragments(
     invalid = _validate_wavefunction_file(wfn_file)
     if invalid:
         return invalid
+    if _source_provenance(source_cp2k_input, source_cp2k_output) is None:
+        return _missing_source_provenance()
     if not str(fragment_1).strip() or not str(fragment_2).strip() or not str(energy_range).strip():
         return {
             "status": "PARAMETER_NOT_CONFIGURED",
@@ -70,9 +93,23 @@ def calculate_cohp_fragments(
             "status": "UNSUPPORTED_WORKFLOW",
             "message": "COHP/COOP/IBSI menu indices and output names are version-sensitive; supply a locally validated menu_commands profile and expected_outputs.",
         }
+    bound_commands, missing = bind_menu_commands(
+        menu_commands,
+        {
+            "fragment_1": fragment_1,
+            "fragment_2": fragment_2,
+            "energy_range": energy_range,
+        },
+    )
+    if missing:
+        return {
+            "status": "PARAMETER_NOT_CONFIGURED",
+            "message": "The bonding menu profile must include {fragment_1}, {fragment_2} and {energy_range} placeholders.",
+            "missing_menu_parameters": missing,
+        }
     result = MultiwfnRunner(multiwfn_path).run_commands(
         input_file=wfn_file,
-        commands=menu_commands,
+        commands=bound_commands,
         output_dir=output_dir,
         timeout_sec=timeout_sec,
         expected_version=expected_multiwfn_version,
@@ -86,6 +123,7 @@ def calculate_cohp_fragments(
             "expected_multiwfn_version": expected_multiwfn_version,
             "menu_commands": list(menu_commands),
         },
+        provenance_files=_source_provenance(source_cp2k_input, source_cp2k_output),
     )
     result["analysis_method"] = method.lower()
     return result
@@ -101,6 +139,8 @@ def calculate_ldos_atom(
     expected_multiwfn_version: Optional[str] = None,
     output_dir: Optional[str | Path] = None,
     timeout_sec: int = 300,
+    source_cp2k_input: Optional[str | Path] = None,
+    source_cp2k_output: Optional[str | Path] = None,
 ) -> Dict[str, Any]:
     """Calculate atom-projected LDOS from a wavefunction-bearing file.
 
@@ -111,6 +151,8 @@ def calculate_ldos_atom(
     invalid = _validate_wavefunction_file(molden_file)
     if invalid:
         return invalid
+    if _source_provenance(source_cp2k_input, source_cp2k_output) is None:
+        return _missing_source_provenance()
     try:
         parsed_atom_index = int(atom_index)
     except (TypeError, ValueError):
@@ -123,15 +165,25 @@ def calculate_ldos_atom(
         return {"status": "PARAMETER_NOT_CONFIGURED", "message": "expected_multiwfn_version is required for the LDOS menu profile."}
     if not menu_commands:
         return {"status": "UNSUPPORTED_WORKFLOW", "message": "LDOS requires a menu sequence checked against the installed Multiwfn version."}
+    bound_commands, missing = bind_menu_commands(
+        menu_commands, {"atom_index": str(parsed_atom_index)}
+    )
+    if missing:
+        return {
+            "status": "PARAMETER_NOT_CONFIGURED",
+            "message": "LDOS menu profile must contain the {atom_index} placeholder.",
+            "missing_menu_parameters": missing,
+        }
     result = MultiwfnRunner(multiwfn_path).run_commands(
         input_file=molden_file,
-        commands=list(menu_commands),
+        commands=bound_commands,
         output_dir=output_dir,
         timeout_sec=timeout_sec,
         expected_version=expected_multiwfn_version,
         expected_outputs=expected_outputs,
         workflow="ldos-atom",
         effective_configuration={"atom_index": parsed_atom_index, "expected_multiwfn_version": expected_multiwfn_version, "menu_commands": list(menu_commands)},
+        provenance_files=_source_provenance(source_cp2k_input, source_cp2k_output),
     )
     result["analysis_method"] = "local_density_of_states"
     return result
@@ -146,11 +198,15 @@ def calculate_pdos(
     multiwfn_path: Optional[str | Path] = None,
     output_dir: Optional[str | Path] = None,
     timeout_sec: int = 300,
+    source_cp2k_input: Optional[str | Path] = None,
+    source_cp2k_output: Optional[str | Path] = None,
 ) -> Dict[str, Any]:
     """Run a configured PDOS workflow against a wavefunction file."""
     invalid = _validate_wavefunction_file(wavefunction_file)
     if invalid:
         return invalid
+    if _source_provenance(source_cp2k_input, source_cp2k_output) is None:
+        return _missing_source_provenance()
     if not menu_commands or not expected_outputs:
         return {"status": "PARAMETER_NOT_CONFIGURED", "message": "PDOS requires explicit menu_commands and expected_outputs."}
     result = MultiwfnRunner(multiwfn_path).run_commands(
@@ -162,6 +218,7 @@ def calculate_pdos(
         expected_outputs=expected_outputs,
         workflow="pdos",
         effective_configuration={"expected_multiwfn_version": expected_multiwfn_version, "menu_commands": list(menu_commands)},
+        provenance_files=_source_provenance(source_cp2k_input, source_cp2k_output),
     )
     result["analysis_method"] = "projected_density_of_states"
     return result

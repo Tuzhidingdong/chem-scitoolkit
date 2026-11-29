@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from my_sci_toolkit.simulation.multiwfn.runner import MultiwfnRunner
+from my_sci_toolkit.simulation.multiwfn.runner import MultiwfnRunner, bind_menu_commands
 from my_sci_toolkit.simulation.multiwfn.cp2k_input import (
     _apply_config,
     _validate_final_ast,
@@ -71,12 +71,17 @@ def test_runner_discovers_env_executable_and_validates_output_sha(tmp_path, monk
         "MULTIWFN_FAKE_PAYLOAD",
         "[Molden Format]\n[Atoms] AU\nC 1 6 0 0 0\n[MO]\nSym= A\nEne= -0.5\nSpin= Alpha\nOccup= 2.0\n",
     )
+    cp2k_input = tmp_path / "source calculation.inp"
+    cp2k_output = tmp_path / "source calculation.out"
+    cp2k_input.write_text("&GLOBAL\n PROJECT test\n&END GLOBAL\n", encoding="utf-8")
+    cp2k_output.write_text("CP2K| version 2025.2\n", encoding="utf-8")
 
     result = MultiwfnRunner().run_commands(
         source,
         ["cp2k", "target file.inp", "0"],
         output_dir=tmp_path / "work directory",
         expected_outputs=["result file.molden"],
+        provenance_files={"original_cp2k_input": cp2k_input, "original_cp2k_output": cp2k_output},
         workflow="fake-version-test",
     )
 
@@ -88,6 +93,9 @@ def test_runner_discovers_env_executable_and_validates_output_sha(tmp_path, monk
     assert result["output_artifacts"][0]["sha256"] == hashlib.sha256(output.read_bytes()).hexdigest()
     assert Path(result["run_record_path"]).is_file()
     assert Path(result["run_record_path"]).parent == Path(result["run_directory"])
+    sources = {item["role"]: item["sha256"] for item in result["input_files"]}
+    assert sources["original_cp2k_input"] == hashlib.sha256(cp2k_input.read_bytes()).hexdigest()
+    assert sources["original_cp2k_output"] == hashlib.sha256(cp2k_output.read_bytes()).hexdigest()
 
 
 def test_runner_does_not_accept_zero_return_code_without_expected_output(tmp_path, monkeypatch):
@@ -277,15 +285,25 @@ def test_postprocessing_rejects_wrong_input_classes_and_unverified_menu_profiles
     assert calculate_pdos(cif, menu_commands=["1"], expected_outputs=["pdos.dat"], expected_multiwfn_version="2026.7.15")["status"] == "INPUT_INVALID"
     assert run_hirshfeld_charge_analysis(cif, menu_commands=["1"], expected_outputs=["hirshfeld.txt"])["status"] == "INPUT_INVALID"
 
-    # A valid density input still requires an installed-version menu profile.
-    assert run_bader_charge_analysis(density, density_kind="electron_density", expected_multiwfn_version="2026.7.15")["status"] == "UNSUPPORTED_WORKFLOW"
+    # Provenance is mandatory even before the installed-version menu profile is considered.
+    assert run_bader_charge_analysis(
+        density, density_kind="electron_density", expected_multiwfn_version="2026.7.15"
+    )["status"] == "PARAMETER_NOT_CONFIGURED"
+    sources = {"source_cp2k_input": "calc.inp", "source_cp2k_output": "calc.out"}
+    assert run_bader_charge_analysis(
+        density, density_kind="electron_density", expected_multiwfn_version="2026.7.15", **sources
+    )["status"] == "UNSUPPORTED_WORKFLOW"
 
 
 def test_esp_elf_and_ldos_require_installed_version_menu_profiles(tmp_path):
     molden = tmp_path / "wavefunction.molden"
     molden.write_text("[Molden Format]\n[Atoms] AU\nC 1 6 0 0 0\n[MO]\nSym= A\nEne= -0.5\nSpin= Alpha\nOccup= 2.0\n", encoding="utf-8")
-    assert run_esp_surface_analysis(molden, surface_isodensity=0.001, expected_multiwfn_version="2026.7.15")["status"] == "UNSUPPORTED_WORKFLOW"
-    assert generate_elf_grid(molden, expected_multiwfn_version="2026.7.15")["status"] == "UNSUPPORTED_WORKFLOW"
+    assert run_esp_surface_analysis(
+        molden, surface_isodensity=0.001, expected_multiwfn_version="2026.7.15", **sources
+    )["status"] == "UNSUPPORTED_WORKFLOW"
+    assert generate_elf_grid(
+        molden, expected_multiwfn_version="2026.7.15", **sources
+    )["status"] == "UNSUPPORTED_WORKFLOW"
     assert calculate_ldos_atom(molden, 1, menu_commands=["10", "2"])["status"] == "PARAMETER_NOT_CONFIGURED"
 
 
@@ -466,3 +484,31 @@ def test_version_preflight_rejects_menu_profile_before_sending_menu_indices(tmp_
     assert result["version_probe"]["tool_version"] == "2026.7.15"
     assert result["version_probe"]["command_sequence"] == ["q"]
     assert "run_directory" not in result
+
+
+
+def test_menu_profile_binds_scientific_parameters_and_rejects_unbound_values():
+    rendered, missing = bind_menu_commands(
+        ["12", "{fragment_1}", "13", "{fragment_2}", "{energy_range}"],
+        {
+            "fragment_1": "e Cu",
+            "fragment_2": "e Sn",
+            "energy_range": "-10,5,0.05",
+        },
+    )
+    assert missing == []
+    assert rendered == ["12", "e Cu", "13", "e Sn", "-10,5,0.05"]
+
+    rendered, missing = bind_menu_commands(
+        ["10", "{atom_index}"],
+        {"atom_index": "7", "grid_quality": "2"},
+    )
+    assert rendered is None
+    assert missing == ["grid_quality"]
+
+    rendered, missing = bind_menu_commands(
+        ["10", "{atom_index}"],
+        {"atom_index": "7\nq"},
+    )
+    assert rendered is None
+    assert missing == ["atom_index"]
