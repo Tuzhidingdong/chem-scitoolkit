@@ -156,7 +156,11 @@ def run_bader_charge_analysis(
         provenance_files=_source_provenance(source_cp2k_input, source_cp2k_output),
     )
     if result.get("status") != "SUCCESS":
-        return {**result, "analysis_method": "true_bader_density_basin"}
+        return {
+            **result,
+            "analysis": "true_bader_density_basin",
+            "analysis_method": "true_bader_density_basin",
+        }
     try:
         parsed = parse_multiwfn_bader_output(
             str(result.get("stdout", "")),
@@ -177,6 +181,7 @@ def run_bader_charge_analysis(
             **result,
             "status": "OUTPUT_INVALID",
             "message": f"Multiwfn Bader output could not be parsed/validated: {exc}",
+            "analysis": "true_bader_density_basin",
             "analysis_method": "true_bader_density_basin",
             "result_representation": "raw_console_report_preserved_parsed_results_rejected",
         }
@@ -184,6 +189,7 @@ def run_bader_charge_analysis(
         **result,
         "status": "SUCCESS" if validation.get("passed") else "OUTPUT_INVALID",
         "message": "True Multiwfn density-basin output parsed and atom-order/electron/charge checks passed." if validation.get("passed") else "True Multiwfn density-basin output parsed but failed population/charge validation.",
+        "analysis": "true_bader_density_basin",
         "analysis_method": "true_bader_density_basin",
         "bader_results": parsed,
         "bader_validation": validation,
