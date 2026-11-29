@@ -13,6 +13,7 @@ from my_sci_toolkit.simulation.cp2k.colvars import (
 from my_sci_toolkit.simulation.cp2k.parser import (
     CP2KParser,
     read_cp2k_colvar,
+    read_cp2k_energy_file,
     read_cp2k_energy_trajectory,
     parse_cp2k_hirshfeld_charges,
     load_bader_charges,
@@ -28,6 +29,7 @@ __all__ = [
     "generate_metadynamics_free_energy_block",
     "CP2KParser",
     "read_cp2k_colvar",
+    "read_cp2k_energy_file",
     "read_cp2k_energy_trajectory",
     "parse_cp2k_hirshfeld_charges",
     "load_bader_charges",

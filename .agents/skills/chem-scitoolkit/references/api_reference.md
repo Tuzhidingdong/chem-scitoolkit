@@ -19,8 +19,12 @@ This reference documents the modules, classes, and primary functions available i
   - Ingests Bader charges from `bader_charges.csv` or `baderkit_results.json`.
 - **`calibrate_bader_from_hirshfeld(hirshfeld_df, atom_valences, scaling_factors=None)`**:
   - Calibrates QTAIM topological Bader charges using self-consistent Hirshfeld populations and atomic valence electrons with lattice charge neutrality preservation.
-- **`read_cp2k_energy_trajectory(ener_file_path)`**:
-  - Parses `.ener` files returning `(time_ps, temp_k, total_energy_au)`.
+- **read_cp2k_energy_file(ener_file_path)**:
+  - Reads the seven-column CP2K MD .ener output into a DataFrame with explicitly named fields: step, time_fs, kinetic_energy_au, temperature_k, potential_energy_au, conserved_quantity_au, and used_time_s.
+  - Maps Pot.[a.u.] (column 5) to potential_energy_au and Cons Qty[a.u.] (column 6) to conserved_quantity_au.
+- **read_cp2k_energy_trajectory(ener_file_path)**:
+  - Preserves the legacy tuple (time_ps, temp_k, conserved_quantity_au); time is converted from fs to ps, and the third array remains the original sixth .ener column (Cons Qty[a.u.]).
+  - The conserved quantity is ensemble-dependent and is not universally the physical-system total energy. For NVE it can coincide with system energy; thermostatted ensembles include extended-system contributions. See the [CP2K MD energy writer](https://doxygen.cp2k.org/de/d5e/md__energies_8F_source.html), which labels and writes the potential and conserved-quantity columns separately.
 - **`read_cp2k_colvar(colvar_file_path)`**:
   - Reads collective variable trajectories for metadynamics or biased simulations.
 
