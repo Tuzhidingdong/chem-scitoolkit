@@ -30,7 +30,7 @@ Activate this skill whenever the task involves:
    - Nucleation and growth kinetics (JMAK model).
    - Reaction energy profiles and free energy landscape visualization.
 5. **Publication-Grade Scientific Visualization**:
-   - Formatting single or multi-panel figures according to Nature/JACS style standards (`my_sci_toolkit.viz.set_pub_style()`).
+   - Formatting single or multi-panel figures according to Nature/JACS style standards (`my_sci_toolkit.viz.apply_style()`).
    - Assembling subpanels (a, b, c, d...) with clean labels, unified typography (Arial), and high-resolution export (300/600 DPI `.tif`, `.png`, `.pdf`).
 
 ---
@@ -72,39 +72,61 @@ For full API signatures and parameter tables, see [references/api_reference.md](
 
 ## Standard Runbooks & Workflows
 
-### 1. DFT Post-Processing: Bader Charge Analysis
-Extract and calibrate Bader charges from CP2K calculations or Multiwfn outputs:
+### 1. DFT Post-Processing: True Bader and Hirshfeld Charges
+Use a density-basin calculation for true AIM/Bader charges. Do not call a scaled Hirshfeld estimate a Bader result.
 
 ```python
+from my_sci_toolkit.simulation.multiwfn.charge_bader import run_bader_charge_analysis
 from my_sci_toolkit.simulation.cp2k import (
     parse_cp2k_hirshfeld_charges,
-    load_bader_charges,
-    calibrate_bader_from_hirshfeld,
+    estimate_hirshfeld_charges,
+    validate_bader_true_results,
 )
 
-# Option A: Parse Hirshfeld charges directly from CP2K log
-hirsh_df = parse_cp2k_hirshfeld_charges("calc.out")
+# True AIM/Bader density-basin calculation. The result contains ordered
+# atom IDs, elements, net charges and basin volumes from Multiwfn.
+run = run_bader_charge_analysis("electron_density.cube", grid_quality=3)
+if run["status"] != "success":
+    raise RuntimeError(run.get("message", "Multiwfn Bader analysis failed"))
+bader_df = run["bader_results"]
 
-# Option B: Calibrate topological Bader charges from Hirshfeld net charges
-valences = {"U": 14.0, "O": 6.0, "Ti": 12.0, "F": 7.0}
-bader_calibrated = calibrate_bader_from_hirshfeld(hirsh_df, atom_valences=valences)
+# Build these two values from the actual input structure and its declared
+# valence-electron configuration before validating the population sum.
+expected_atoms = ordered_atom_ids_and_elements
+expected_electron_count = total_valence_electron_count_minus_system_charge
+report = validate_bader_true_results(
+    bader_df,
+    expected_atoms=expected_atoms,
+    expected_electron_count=expected_electron_count,
+)
 
-# Option C: Load directly from Multiwfn/baderkit output CSV/JSON
-bader_df = load_bader_charges("bader_charges.csv")
+# Hirshfeld is a distinct partition. Any calibration is approximate and
+# caller-supplied; it is not a Bader computation.
+hirshfeld_df = parse_cp2k_hirshfeld_charges("calc.out")
+estimate_df = estimate_hirshfeld_charges(
+    hirshfeld_df,
+    valence_electrons=caller_valence_electron_map,
+    scaling_factors=caller_calibration_map,
+)
 ```
+
+- Multiwfn native text results can also be parsed with `parse_multiwfn_bader_output`, or loaded with `load_bader_charges`.
+- Multiwfn's reported `Charge` is a net charge. Electron population is derived only with explicit valence-electron counts using `N_Bader = Z_valence - q_Bader`.
+- Preserve the order reported by the density-basin calculation. Compare population sum against the expected electron count and report the residual; never redistribute residual charge to force neutrality.
+- `calibrate_bader_from_hirshfeld` remains only as a deprecated compatibility alias. It requires explicit scaling factors and preserves, rather than redistributes, its approximate residual. New workflows should use `estimate_hirshfeld_charges` and label it approximate.
 
 ### 2. Publication-Grade Figure Styling (Nature / JACS Standard)
 Enforce publication typography, axis tick marks, and color palettes:
 
 ```python
 import matplotlib.pyplot as plt
-from my_sci_toolkit.viz import set_pub_style, PALETTES
+from my_sci_toolkit.viz import apply_style, PALETTES
 
 # Apply Nature/JACS styling: Arial font, tick marks inside, clean white background
-set_pub_style(font_family="Arial", font_size=8, dpi=600)
+apply_style(font_family="Arial", font_size=8)
 
 fig, ax = plt.subplots(figsize=(3.3, 2.5), dpi=600)
-# Use curated scientific palettes: PALETTES["nature"], PALETTES["jacs"], etc.
+# Use curated scientific palettes: PALETTES["nature"], PALETTES["jacs"], and PALETTES["subtle"]
 ax.plot(x, y, color=PALETTES["nature"][0], lw=1.2, label="Sample A")
 ax.set_xlabel("Energy (eV)")
 ax.set_ylabel("Intensity (a.u.)")
@@ -112,19 +134,19 @@ fig.savefig("figure_pub.png", dpi=600, bbox_inches="tight")
 ```
 
 ### 3. Assembling Multi-Panel Figures
-Compose multiple subplots with standardized labels (a, b, c, d) and unified DPI:
+Combine image files into a labelled panel figure using the exported collage API:
 
 ```python
-from my_sci_toolkit.viz import assemble_collage
+from my_sci_toolkit.viz import create_panel_collage
 
-panels = [
-    {"image": "fig_a.png", "label": "a"},
-    {"image": "fig_b.png", "label": "b"},
-    {"image": "fig_c.png", "label": "c"},
-    {"image": "fig_d.png", "label": "d"},
-]
-# Assemble a 2x2 publication collage at 600 DPI
-assemble_collage(panels, layout=(2, 2), output_path="Figure_composite.png", dpi=600)
+fig = create_panel_collage(
+    ["fig_a.png", "fig_b.png", "fig_c.png", "fig_d.png"],
+    rows=2,
+    cols=2,
+    labels=["a", "b", "c", "d"],
+    save_path="Figure_composite.png",
+    figsize=(7.0, 5.0),
+)
 ```
 
 ### 4. Battery Cycling & Differential Capacity ($dQ/dV$)
@@ -151,7 +173,7 @@ fit_result = fit_peaks(x_data, corrected_y, model="voigt", peak_guesses=[520.0, 
 
 ## Agent Guidelines for Scientific Rigor
 
-1. **Physical Conservation Laws**: Ensure total Bader charge neutralizes the overall cell charge (or net ionic balance) when performing slab or cluster analyses.
+1. **Charge bookkeeping**: Compare validated Bader electron-population sums with the expected electron count or declared system charge. Preserve the measured residual and atom order; never force neutrality by redistributing per-atom residuals.
 2. **Fermi Level Alignment**: Always align PDOS / LPDOS energy axes to the Fermi energy ($E - E_F = 0$) and specify the energy unit (eV).
 3. **Figure Resolution**: Default all final exported figures to **600 DPI** (`.tif` or `.png`) with transparent or pure white backgrounds.
 4. **Reproducibility**: When scripting data processing or plotting workflows, write self-contained Python scripts that can be re-run directly via CLI.
@@ -164,5 +186,16 @@ fit_result = fit_peaks(x_data, corrected_y, model="voigt", peak_guesses=[520.0, 
 - True Bader results must originate from a density-basin calculation and pass atom-order/population validation. \`estimate_hirshfeld_charges\` is explicitly approximate and requires caller-supplied calibration values. The legacy \`calibrate_bader_from_hirshfeld\` name remains for API compatibility, emits a deprecation warning and must not be described as a Bader calculation.
 - \`normalize_cp2k_pdos\` delegates broadening to the optional \`cp2k-output-tools\` executable. Preserve spin-channel, projection, eV energy-axis and source-hash metadata. Vacuum alignment requires an independently validated vacuum plateau and explicit vacuum-minus-Fermi offset.
 - Cube scalar-field subtraction is allowed only after grid dimensions, origin, voxel vectors and ordered atom mappings match. Cube syntax alone cannot determine whether a field is electron density or electrostatic potential.
-- \`ase_harmonic_thermochemistry\` is a thin ASE HarmonicThermo wrapper. Declare the selected mode subspace, frozen-atom scope, temperature and imaginary-mode policy. Input frequencies must already correspond to that declared subspace.
+- \`ase_vibrational_analysis\` delegates local finite-difference mode generation to ASE \`Vibrations\` using the attached calculator and selected atom indices; it records signed cm⁻¹ frequencies, masses and existing constraints. It does not submit or schedule remote displacements.
+- \`ase_harmonic_thermochemistry\` delegates ZPE, thermal energy, entropy and Helmholtz corrections to ASE \`HarmonicThermo\`. Declare the mode subspace, masses/constraints, temperature and imaginary-mode policy; input frequencies must already match the declared scope.
 - Use \`apply_figure_profile\` only when the user or caller explicitly selects a profile. Existing figure styling defaults are unchanged when no profile is applied. Do not hard-code a particular journal, composition or chemical system as the universal default.
+
+
+### CP2K finite-system output acceptance
+- Build finite molecular/cluster inputs with `CP2KInputBuilder.build_finite_system`. Supply explicit cell, charge, multiplicity and per-KIND basis/pseudopotential assignments; use `PERIODIC NONE` for isolated systems. The legacy `build_from_structure` entry point remains available.
+- Validate each output against its requested task with `validate_cp2k_output(path, run_type)`. ENERGY requires final energy, ENERGY_FORCE additionally requires atomic forces, and GEO_OPT additionally requires a completed optimization and final maximum/RMS force metrics. A scheduler-completed job or SCF marker alone is not scientific success.
+- Run `validate_cp2k_input(path, base_dir=...)` when `cp2k-input-tools` is installed to check syntax and KIND/data-file references. Missing optional tooling is an explicit unavailable state, not a validation pass.
+
+### PDOS and cube-field evidence
+- `normalize_cp2k_pdos` preserves the eV grid, projection columns, input spin-channel mapping, broadening settings, source hashes and parser version. Fermi alignment and vacuum alignment are separate; vacuum alignment needs a separately validated plateau and explicit vacuum-minus-Fermi offset.
+- Tag cube data with `field_quantity="electron_density"`, `"electrostatic_potential"` or `"spin_density"` when known. Grid compatibility includes origin, voxel vectors, ordered atom coordinates, nuclear charges, units and field quantity. Do not infer an electrostatic vacuum zero from a generic Hartree cube.

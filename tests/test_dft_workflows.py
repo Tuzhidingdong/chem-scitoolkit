@@ -103,11 +103,11 @@ def test_true_bader_validation_and_approximate_hirshfeld_estimate_are_distinct()
 
 
 def test_cube_subtraction_requires_identical_grid_and_atom_mapping(tmp_path):
-    def write_cube(path, atomic_number=1, origin="0 0 0", x_count=2):
-        values="0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8"
+    def write_cube(path, atomic_number=1, origin="0 0 0", x_count=2, x_vector="1 0 0"):
+        values=" ".join(str(0.1 * (i + 1)) for i in range(x_count * 4))
         path.write_text("\n".join([
             "cube synthetic", "density fixture", f"1 {origin}",
-            f"{x_count} 1 0 0", "2 0 1 0", "2 0 0 1",
+            f"{x_count} {x_vector}", "2 0 1 0", "2 0 0 1",
             f"{atomic_number} {atomic_number}.0 0.0 0.0 0.0", values,
         ])+"\n",encoding="utf-8")
     first=tmp_path/"first.cube"; second=tmp_path/"second.cube"
@@ -115,9 +115,17 @@ def test_cube_subtraction_requires_identical_grid_and_atom_mapping(tmp_path):
     a,b=read_cube(first),read_cube(second)
     assert validate_cube_compatibility(a,b)["compatible"]
     assert np.allclose(subtract_cube_fields(a,b),0)
-    write_cube(second,atomic_number=8)
-    with pytest.raises(ValueError,match="incompatible"):
-        subtract_cube_fields(a,read_cube(second))
+    for kwargs, reason in [
+        ({"atomic_number": 8}, "atom_mapping_mismatch"),
+        ({"origin": "0.1 0 0"}, "origin_mismatch"),
+        ({"x_count": 3}, "grid_dimensions_mismatch"),
+        ({"x_vector": "1.1 0 0"}, "voxel_vectors_mismatch"),
+    ]:
+        write_cube(second, **kwargs)
+        report = validate_cube_compatibility(a, read_cube(second))
+        assert reason in report["reasons"]
+        with pytest.raises(ValueError, match="incompatible"):
+            subtract_cube_fields(a, read_cube(second))
 
 
 def test_cube_coordinate_unit_sign_is_preserved_and_mixed_units_are_rejected(tmp_path):
@@ -161,6 +169,23 @@ def test_vacuum_plateau_and_energy_reference_are_fail_closed():
     )
     assert not rejected["supported"]
 
+    unstable = detect_vacuum_plateau(
+        [0, 1, 2, 3, 4], [1.0, 1.4, 1.8, 2.2, 2.6],
+        z_min=1, z_max=4, max_spread=0.01, max_abs_slope=0.01,
+    )
+    assert not unstable["passed"]
+    no_plateau = validate_vacuum_energy_reference(
+        potential_quantity="electrostatic_potential",
+        reference_zero="documented_cp2k_electrostatic_potential_zero",
+        plateau_report=unstable, reference_energy_eV=3.2,
+    )
+    assert not no_plateau["supported"]
+    with pytest.raises(ValueError, match="finite"):
+        detect_vacuum_plateau(
+            [0, 1, 2], [1.0, 1.0, 1.0],
+            z_min=0, z_max=2, max_spread=float("nan"), max_abs_slope=0.01,
+        )
+
 
 def test_explicit_figure_profile_can_export_and_reject_unknown_keys(tmp_path):
     profile={"background":"white","width_in":3.3,"height_in":2.4,"font_family":"Arial",
@@ -194,3 +219,365 @@ def test_cp2k_input_linter_wrapper_reports_optional_dependency(monkeypatch,tmp_p
     monkeypatch.setattr("my_sci_toolkit.simulation.cp2k.dft_workflows.shutil.which",lambda name: None)
     with pytest.raises(FileNotFoundError,match="cp2klint"):
         validate_cp2k_input(source)
+
+
+
+def test_cp2k_task_success_criteria_are_distinct_and_require_final_geo_forces(tmp_path):
+    log = tmp_path / "task.out"
+    base = (
+        "CP2K version 2025.2\nSCF run converged\n"
+        "ENERGY| Total FORCE_EVAL ( QS ) energy (a.u.): -10.0\n"
+    )
+    log.write_text(base, encoding="utf-8")
+    assert validate_cp2k_output(log, "ENERGY")["status"] == "failed_or_incomplete"
+
+    log.write_text(base + "PROGRAM ENDED AT now\nWARNING test warning\n", encoding="utf-8")
+    energy = validate_cp2k_output(log, "ENERGY")
+    assert energy["status"] == "passed"
+    assert energy["warning_count"] == 1
+
+    forces = "ATOMIC FORCES in [a.u.]\n atom force rows\n"
+    log.write_text(base + forces + "PROGRAM ENDED AT now\n", encoding="utf-8")
+    energy_force = validate_cp2k_output(log, "ENERGY_FORCE")
+    assert energy_force["status"] == "passed"
+    assert energy_force["atomic_forces_present"] is True
+
+    geo_banner_only = base + "GEOMETRY OPTIMIZATION COMPLETED\nPROGRAM ENDED AT now\n"
+    log.write_text(geo_banner_only, encoding="utf-8")
+    assert validate_cp2k_output(log, "GEO_OPT")["status"] == "failed_or_incomplete"
+
+    # Metrics from a previous optimization step cannot satisfy the final force block.
+    stale_metrics = base + forces + "MAXIMUM FORCE [a.u.] 0.1\nRMS FORCE [a.u.] 0.01\n"
+    stale_metrics += forces + "GEOMETRY OPTIMIZATION COMPLETED\nPROGRAM ENDED AT now\n"
+    log.write_text(stale_metrics, encoding="utf-8")
+    assert validate_cp2k_output(log, "GEO_OPT")["status"] == "failed_or_incomplete"
+
+    valid_geo = base + forces + "MAXIMUM FORCE [a.u.] 0.0001\nRMS FORCE [a.u.] 0.00001\n"
+    valid_geo += "GEOMETRY OPTIMIZATION COMPLETED\nPROGRAM ENDED AT now\n"
+    log.write_text(valid_geo, encoding="utf-8")
+    report = validate_cp2k_output(log, "GEO_OPT")
+    assert report["status"] == "passed"
+    assert report["final_force_metrics_present"] is True
+
+    log.write_text(valid_geo + "FATAL ERROR: synthetic failure\n", encoding="utf-8")
+    assert validate_cp2k_output(log, "GEO_OPT")["status"] == "failed_or_incomplete"
+
+
+def test_multiwfn_bader_parser_keeps_atom_order_charge_convention_and_volume(tmp_path):
+    from my_sci_toolkit.simulation.cp2k import load_bader_charges, parse_multiwfn_bader_output
+
+    stdout = (
+        "Normalization factor of the integral of electron density is 1.000000\n"
+        "The atomic charges after normalization and atomic volumes:\n"
+        "1 (O) Charge: -1.152490 Volume: 135.408 Bohr^3\n"
+        "2 (H) Charge: 0.590414 Volume: 22.105 Bohr^3\n"
+    )
+    result = parse_multiwfn_bader_output(stdout, valence_electrons={"O": 6, "H": 1})
+    assert result["atom_id"].tolist() == [1, 2]
+    assert result["element"].tolist() == ["O", "H"]
+    assert result["bader_net_charge"].tolist() == pytest.approx([-1.152490, 0.590414])
+    assert result["bader_population"].tolist() == pytest.approx([7.152490, 0.409586])
+    assert result["bader_volume_bohr3"].tolist() == pytest.approx([135.408, 22.105])
+    assert result["charge_method"].unique().tolist() == ["true_multiwfn_density_basin"]
+    assert result.attrs["normalization_factor"] == pytest.approx(1.0)
+    assert "bader_net_charge = valence_electrons - bader_population" in result.attrs["charge_convention"]
+    output_file = tmp_path / "multiwfn_bader.out"
+    output_file.write_text(stdout, encoding="utf-8")
+    loaded = load_bader_charges(output_file, valence_electrons={"O": 6, "H": 1})
+    assert loaded["bader_net_charge"].tolist() == pytest.approx([-1.152490, 0.590414])
+    assert loaded["bader_population"].tolist() == pytest.approx([7.152490, 0.409586])
+
+
+def test_multiwfn_bader_parser_rejects_missing_table_nonsequential_atoms_and_missing_valence():
+    from my_sci_toolkit.simulation.cp2k import parse_multiwfn_bader_output
+
+    with pytest.raises(ValueError, match="lacks"):
+        parse_multiwfn_bader_output("Multiwfn completed without an AIM table")
+    malformed = (
+        "The atomic charges after normalization and atomic volumes:\n"
+        "2 (H) Charge: 0.1 Volume: 20.0 Bohr^3\n"
+    )
+    with pytest.raises(ValueError, match="input atom order"):
+        parse_multiwfn_bader_output(malformed)
+    valid = (
+        "The atomic charges after normalization and atomic volumes:\n"
+        "1 (O) Charge: -0.1 Volume: 20.0 Bohr^3\n"
+    )
+    with pytest.raises(ValueError, match="missing explicit valence"):
+        parse_multiwfn_bader_output(valid, valence_electrons={"H": 1})
+
+
+def test_bader_loader_does_not_mislabel_json_net_charges_as_populations(tmp_path):
+    import json
+    from my_sci_toolkit.simulation.cp2k import load_bader_charges
+
+    source = tmp_path / "baderkit_results.json"
+    source.write_text(json.dumps({"atom_results": {
+        "atom_charges": [-0.2, 0.2], "elements": ["O", "H"]
+    }}), encoding="utf-8")
+    frame = load_bader_charges(source, valence_electrons={"O": 6, "H": 1})
+    assert frame["bader_net_charge"].tolist() == pytest.approx([-0.2, 0.2])
+    assert frame["bader_population"].tolist() == pytest.approx([6.2, 0.8])
+
+
+def test_bader_validator_rejects_fractional_atom_ids_and_population_residual():
+    data = pd.DataFrame({
+        "atom_id": [1.5, 2], "element": ["H", "O"], "bader_population": [1.0, 6.0]
+    })
+    with pytest.raises(ValueError, match="finite integers"):
+        validate_bader_true_results(data, expected_atoms=[(1, "H"), (2, "O")])
+    data["atom_id"] = [1, 2]
+    with pytest.raises(ValueError, match="residual"):
+        validate_bader_true_results(
+            data, expected_atoms=[(1, "H"), (2, "O")], expected_electron_count=8.0
+        )
+
+
+def test_cube_field_quantity_and_nuclear_charge_are_part_of_compatibility(tmp_path):
+    def write_cube(path, nuclear_charge):
+        path.write_text("\n".join([
+            "cube", "tagged scalar field", "1 0 0 0", "2 1 0 0",
+            "2 0 1 0", "2 0 0 1", f"1 {nuclear_charge} 0 0 0",
+            "0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8",
+        ]) + "\n", encoding="utf-8")
+    density_path, potential_path, altered_path = (
+        tmp_path / "density.cube", tmp_path / "potential.cube", tmp_path / "altered.cube"
+    )
+    write_cube(density_path, 1.0)
+    write_cube(potential_path, 1.0)
+    write_cube(altered_path, 1.1)
+    density = read_cube(density_path, field_quantity="electron_density")
+    potential = read_cube(potential_path, field_quantity="electrostatic_potential")
+    assert "field_quantity_mismatch" in validate_cube_compatibility(density, potential)["reasons"]
+    with pytest.raises(ValueError, match="field_quantity_mismatch"):
+        subtract_cube_fields(density, potential)
+    altered = read_cube(altered_path, field_quantity="electron_density")
+    assert any("atom_mapping_mismatch" in r for r in validate_cube_compatibility(density, altered)["reasons"])
+    with pytest.raises(ValueError, match="tolerance"):
+        validate_cube_compatibility(density, density, tolerance=float("nan"))
+
+
+def test_ase_wrapper_preserves_metadata_units_and_matches_ase_harmonic_thermo():
+    from ase import units
+    from ase.thermochemistry import HarmonicThermo
+
+    frequencies = np.asarray([100.0, 200.0, 350.0])
+    temperature = 298.15
+    direct = HarmonicThermo(vib_energies=frequencies * units.invcm)
+    expected_zpe = direct.get_ZPE_correction()
+    expected_internal = direct.get_internal_energy(temperature)
+    expected_entropy = direct.get_entropy(temperature)
+    expected_free = direct.get_helmholtz_energy(temperature)
+
+    result = ase_harmonic_thermochemistry(
+        frequencies,
+        temperature_K=temperature,
+        mode_scope="full_system",
+        masses_amu=[1.0, 16.0],
+        constraint_metadata={"fixed_atoms": [1], "source": "synthetic"},
+    )
+    assert result["frequency_unit"] == "cm^-1"
+    assert result["energy_unit"] == "eV"
+    assert result["masses_amu"] == [1.0, 16.0]
+    assert result["constraint_metadata"]["fixed_atoms"] == [1]
+    assert result["zpe_eV"] == pytest.approx(expected_zpe)
+    assert result["internal_energy_eV"] == pytest.approx(expected_internal)
+    assert result["entropy_eV_per_K"] == pytest.approx(expected_entropy)
+    assert result["helmholtz_free_energy_eV"] == pytest.approx(expected_free)
+
+    adsorbate = ase_harmonic_thermochemistry(
+        [-25.0, 100.0, 200.0],
+        temperature_K=temperature,
+        mode_scope="adsorbate_subspace",
+        selected_atom_indices=[0],
+        frozen_atom_indices=[1],
+        masses_amu=[1.0, 16.0],
+        imaginary_mode_policy="exclude",
+    )
+    assert adsorbate["imaginary_mode_count"] == 1
+    assert adsorbate["frequencies_cm1"] == [100.0, 200.0]
+    with pytest.raises(ValueError, match="imaginary modes"):
+        ase_harmonic_thermochemistry(
+            [-25.0, 100.0], temperature_K=temperature,
+            mode_scope="full_system", imaginary_mode_policy="error"
+        )
+    with pytest.raises(ValueError, match="outside masses"):
+        ase_harmonic_thermochemistry(
+            [100.0], temperature_K=temperature,
+            mode_scope="adsorbate_subspace", selected_atom_indices=[2],
+            masses_amu=[1.0, 16.0]
+        )
+
+
+def test_figure_profile_exports_vector_formats_with_metadata(tmp_path):
+    from my_sci_toolkit.viz import save_figure_profiled
+
+    fig, ax = plt.subplots()
+    ax.plot([0, 1], [0, 1])
+    profile = {"background": "transparent", "font_size": 8, "dpi": 120}
+    pdf = save_figure_profiled(fig, tmp_path / "profile.pdf", profile, metadata={"Creator": "CST-test"})
+    svg = save_figure_profiled(fig, tmp_path / "profile.svg", profile, metadata={"Creator": "CST-test"})
+    assert pdf.is_file() and pdf.stat().st_size > 0
+    assert svg.is_file() and svg.stat().st_size > 0
+    plt.close(fig)
+
+def test_bader_runner_uses_aim_integration_menu_and_requires_parseable_results(monkeypatch, tmp_path):
+    import importlib
+    module = importlib.import_module("my_sci_toolkit.simulation.multiwfn.charge_bader")
+    calls = {}
+    stdout = (
+        "Normalization factor of the integral of electron density is 1.000000\n"
+        "The atomic charges after normalization and atomic volumes:\n"
+        "1 (O) Charge: -0.2 Volume: 40.0 Bohr^3\n"
+    )
+    class FakeRunner:
+        def __init__(self, executable):
+            calls["executable"] = executable
+        def run_commands(self, *, input_file, commands):
+            calls["input_file"] = input_file
+            calls["commands"] = commands
+            return {"status": "success", "returncode": 0, "stdout": stdout, "stderr": ""}
+
+    monkeypatch.setattr(module, "MultiwfnRunner", FakeRunner)
+    result = module.run_bader_charge_analysis(
+        tmp_path / "density.cube", grid_quality=2, valence_electrons={"O": 6}
+    )
+    assert result["status"] == "success"
+    assert result["analysis"] == "true_multiwfn_density_basin"
+    assert calls["commands"] == ["17", "1", "1", "2", "7", "2", "1", "0"]
+    assert result["bader_results"]["bader_population"].iloc[0] == pytest.approx(6.2)
+
+    class UnparseableRunner(FakeRunner):
+        def run_commands(self, *, input_file, commands):
+            return {"status": "success", "returncode": 0, "stdout": "no table", "stderr": ""}
+    monkeypatch.setattr(module, "MultiwfnRunner", UnparseableRunner)
+    failed = module.run_bader_charge_analysis(tmp_path / "density.cube")
+    assert failed["status"] == "parse_error"
+
+    class NonZeroRunner(FakeRunner):
+        def run_commands(self, *, input_file, commands):
+            return {"status": "success", "returncode": 2, "stdout": "", "stderr": "failed"}
+    monkeypatch.setattr(module, "MultiwfnRunner", NonZeroRunner)
+    failed_process = module.run_bader_charge_analysis(tmp_path / "density.cube")
+    assert failed_process["status"] == "error"
+
+
+
+def test_finite_builder_supports_each_requested_task_type_without_changing_legacy_api():
+    builder = CP2KInputBuilder(project_name="synthetic_task", run_type="ENERGY")
+    kinds = {"H": {"element": "H", "basis_set": "BASIS-H", "potential": "POT-H", "valence_electrons": 1}}
+    atoms = [("H", 0.0, 0.0, 0.0)]
+    for task in ("ENERGY", "ENERGY_FORCE", "GEO_OPT"):
+        output = builder.build_finite_system(
+            atoms, {"a": 10, "b": 10, "c": 10},
+            kind_definitions=kinds, total_charge=0, multiplicity=2, uks=True,
+            run_type=task,
+        )
+        assert f"RUN_TYPE {task}" in output
+        assert "BASIS-H" in output and "POT-H" in output
+        assert ("&GEO_OPT" in output) is (task == "GEO_OPT")
+    # Existing public entry point is still callable with the original signature.
+    legacy = builder.build_from_structure(
+        {"a": 10, "b": 10, "c": 10},
+        [("H", 0.0, 0.0, 0.0)],
+    )
+    assert "RUN_TYPE ENERGY" in legacy
+
+
+def test_cp2k_input_linter_propagates_base_dir_and_missing_datafile_failures(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    source = tmp_path / "input.inp"
+    source.write_text("&GLOBAL\n&END GLOBAL\n", encoding="utf-8")
+    base_dir = tmp_path / "cp2k-data"
+    calls = []
+    monkeypatch.setattr(
+        "my_sci_toolkit.simulation.cp2k.dft_workflows.shutil.which",
+        lambda name: "/mock/cp2klint",
+    )
+    responses = iter([
+        SimpleNamespace(returncode=1, stdout="", stderr="Missing BASIS_MOLOPT entry"),
+        SimpleNamespace(returncode=0, stdout="input valid", stderr=""),
+    ])
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        return next(responses)
+    monkeypatch.setattr(
+        "my_sci_toolkit.simulation.cp2k.dft_workflows.subprocess.run",
+        fake_run,
+    )
+    failed = validate_cp2k_input(source, base_dir=base_dir)
+    assert failed["status"] == "failed"
+    assert failed["returncode"] == 1
+    assert calls[0] == ["/mock/cp2klint", "--base-dir", str(base_dir), str(source)]
+    passed = validate_cp2k_input(source, base_dir=base_dir)
+    assert passed["status"] == "passed"
+
+
+
+def test_bader_validator_checks_population_charge_convention_and_total_charge_residual():
+    result = pd.DataFrame({
+        "atom_id": [1, 2],
+        "element": ["H", "O"],
+        "valence_electrons": [1.0, 6.0],
+        "bader_net_charge": [-0.1, 0.1],
+        "bader_population": [1.1, 5.9],
+    })
+    report = validate_bader_true_results(
+        result,
+        expected_atoms=[(1, "H"), (2, "O")],
+        expected_electron_count=7.0,
+        expected_total_charge=0.0,
+    )
+    assert report["passed"]
+    assert report["population_residual"] == pytest.approx(0.0)
+    assert report["charge_residual"] == pytest.approx(0.0)
+
+    inconsistent = result.copy()
+    inconsistent.loc[1, "bader_population"] = 6.0
+    with pytest.raises(ValueError, match="charge convention"):
+        validate_bader_true_results(inconsistent, expected_atoms=[(1, "H"), (2, "O")])
+
+    nonneutral = result.copy()
+    nonneutral.loc[1, "bader_net_charge"] = 0.2
+    nonneutral.loc[1, "bader_population"] = 5.8
+    with pytest.raises(ValueError, match="net-charge residual"):
+        validate_bader_true_results(
+            nonneutral,
+            expected_atoms=[(1, "H"), (2, "O")],
+            expected_total_charge=0.0,
+        )
+
+
+def test_ase_vibrational_analysis_uses_ase_finite_differences_and_selected_atoms(tmp_path):
+    from ase import Atoms
+    from ase.calculators.calculator import Calculator, all_changes
+    from my_sci_toolkit.simulation.cp2k import ase_vibrational_analysis
+
+    class HarmonicCalculator(Calculator):
+        implemented_properties = ["energy", "forces"]
+
+        def calculate(self, atoms=None, properties=("energy", "forces"), system_changes=all_changes):
+            super().calculate(atoms, properties, system_changes)
+            positions = atoms.get_positions()
+            self.results["energy"] = 0.5 * float((positions ** 2).sum())
+            self.results["forces"] = -positions
+
+    atoms = Atoms("H2", positions=[[0.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+    atoms.calc = HarmonicCalculator()
+    result = ase_vibrational_analysis(
+        atoms,
+        mode_scope="adsorbate_subspace",
+        selected_atom_indices=[0],
+        frozen_atom_indices=[1],
+        name=tmp_path / "ase-vib",
+    )
+    assert len(result["frequencies_cm1"]) == 3
+    assert all(np.isfinite(result["frequencies_cm1"]))
+    assert result["frequency_unit"] == "cm^-1"
+    assert result["selected_atom_indices"] == [0]
+    assert result["frozen_atom_indices"] == [1]
+    assert result["masses_amu"] == pytest.approx(atoms.get_masses())
+    assert result["vibration_engine"] == "ASE Vibrations finite differences"
+    with pytest.raises(ValueError, match="selected_atom_indices"):
+        ase_vibrational_analysis(atoms, mode_scope="adsorbate_subspace", name=tmp_path / "missing")

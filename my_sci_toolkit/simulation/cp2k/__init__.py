@@ -21,6 +21,7 @@ from my_sci_toolkit.simulation.cp2k.dft_workflows import (
     subtract_cube_fields,
     detect_vacuum_plateau,
     validate_vacuum_energy_reference,
+    ase_vibrational_analysis,
     ase_harmonic_thermochemistry,
 )
 from my_sci_toolkit.simulation.cp2k.parser import (
@@ -29,6 +30,7 @@ from my_sci_toolkit.simulation.cp2k.parser import (
     read_cp2k_energy_trajectory,
     parse_cp2k_hirshfeld_charges,
     load_bader_charges,
+    parse_multiwfn_bader_output,
     calibrate_bader_from_hirshfeld,
 )
 
@@ -49,11 +51,13 @@ __all__ = [
     "subtract_cube_fields",
     "detect_vacuum_plateau",
     "validate_vacuum_energy_reference",
+    "ase_vibrational_analysis",
     "ase_harmonic_thermochemistry",
     "CP2KParser",
     "read_cp2k_colvar",
     "read_cp2k_energy_trajectory",
     "parse_cp2k_hirshfeld_charges",
     "load_bader_charges",
+    "parse_multiwfn_bader_output",
     "calibrate_bader_from_hirshfeld",
 ]

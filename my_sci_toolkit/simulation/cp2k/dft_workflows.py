@@ -42,7 +42,11 @@ def validate_cp2k_input(
 
 
 def validate_cp2k_output(log_path: str | Path, run_type: str) -> dict[str, Any]:
-    """Validate program termination, SCF and task-specific records independently of scheduler state."""
+    """Validate termination, SCF and task-specific records independently of scheduler state.
+
+    GEO_OPT requires final-step atomic forces and both maximum/RMS force metrics;
+    an optimization completion banner alone is insufficient evidence.
+    """
     path = Path(log_path)
     if not path.is_file():
         raise FileNotFoundError(path)
@@ -67,9 +71,12 @@ def validate_cp2k_output(log_path: str | Path, run_type: str) -> dict[str, Any]:
     ]
     scf = bool(re.search(r"SCF run converged", text, re.IGNORECASE))
     geo_done = bool(re.search(r"GEOMETRY OPTIMIZATION COMPLETED", text, re.IGNORECASE))
-    forces = bool(re.search(r"ATOMIC FORCES\s+in", text, re.IGNORECASE))
-    max_force = bool(re.search(r"MAXIMUM FORCE", text, re.IGNORECASE))
-    rms_force = bool(re.search(r"RMS FORCE", text, re.IGNORECASE))
+    force_positions = [match.start() for match in re.finditer(r"ATOMIC FORCES\s+in", text, re.IGNORECASE)]
+    forces = bool(force_positions)
+    # Require force metrics printed after the final atomic-force block.
+    final_force_text = text[force_positions[-1]:] if force_positions else ""
+    max_force = bool(re.search(r"MAXIMUM FORCE", final_force_text, re.IGNORECASE))
+    rms_force = bool(re.search(r"RMS FORCE", final_force_text, re.IGNORECASE))
     if task == "ENERGY":
         task_records = final_energy is not None
         geo_result = force_result = force_metrics = None
@@ -79,10 +86,10 @@ def validate_cp2k_output(log_path: str | Path, run_type: str) -> dict[str, Any]:
         force_result = forces
         force_metrics = None
     else:
-        task_records = final_energy is not None and geo_done
+        force_metrics = forces and max_force and rms_force
+        task_records = final_energy is not None and geo_done and force_metrics
         geo_result = geo_done
         force_result = forces
-        force_metrics = max_force and rms_force
     passed = normal and scf and task_records and not fatal
     return {
         "run_type": task,
@@ -114,17 +121,25 @@ def estimate_hirshfeld_charges(
     if not required.issubset(hirshfeld_df.columns):
         raise ValueError(f"Hirshfeld table is missing columns: {sorted(required - set(hirshfeld_df.columns))}")
     if not valence_electrons or not scaling_factors:
-        raise ValueError("explicit valence_electrons and scaling_factors are required")
+        raise ValueError("explicit scaling_factors and valence_electrons are required")
     result = hirshfeld_df.copy()
     charges, populations = [], []
     for row in result.itertuples(index=False):
         element = str(getattr(row, "element"))
         if element not in valence_electrons or element not in scaling_factors:
             raise ValueError(f"missing explicit calibration for element {element!r}")
-        charge = float(getattr(row, "net_charge")) * float(scaling_factors[element])
+        hirshfeld_charge = float(getattr(row, "net_charge"))
+        scale = float(scaling_factors[element])
         valence = float(valence_electrons[element])
-        if not math.isfinite(charge + valence):
-            raise ValueError(f"non-finite calibration for element {element!r}")
+        if (
+            not math.isfinite(hirshfeld_charge)
+            or not math.isfinite(scale)
+            or not math.isfinite(valence)
+            or scale <= 0
+            or valence < 0
+        ):
+            raise ValueError(f"invalid calibration values for element {element!r}")
+        charge = hirshfeld_charge * scale
         charges.append(charge)
         populations.append(valence - charge)
     result["estimated_hirshfeld_population"] = populations
@@ -140,6 +155,8 @@ def validate_bader_true_results(
     expected_atoms: Sequence[tuple[int, str]],
     expected_electron_count: float | None = None,
     tolerance: float = 1.0e-3,
+    expected_total_charge: float | None = None,
+    charge_tolerance: float | None = None,
 ) -> dict[str, Any]:
     """Validate imported density-basin populations without redistributing residual charge."""
     required = {"atom_id", "element", "bader_population"}
@@ -147,7 +164,13 @@ def validate_bader_true_results(
         raise ValueError(f"Bader result lacks columns: {sorted(required - set(results.columns))}")
     if len(results) != len(expected_atoms):
         raise ValueError("Bader atom count does not match the input structure")
-    observed = list(zip(results["atom_id"].astype(int), results["element"].astype(str)))
+    raw_ids = pd.to_numeric(results["atom_id"], errors="coerce").to_numpy(dtype=float)
+    if not np.isfinite(raw_ids).all() or not np.equal(raw_ids, np.floor(raw_ids)).all():
+        raise ValueError("Bader atom IDs must be finite integers")
+    atom_ids = raw_ids.astype(int).tolist()
+    if len(set(atom_ids)) != len(atom_ids):
+        raise ValueError("Bader atom IDs must be unique")
+    observed = list(zip(atom_ids, results["element"].astype(str)))
     if observed != list(expected_atoms):
         raise ValueError("Bader atom order or element mapping does not match the input structure")
     populations = pd.to_numeric(results["bader_population"], errors="coerce").to_numpy(dtype=float)
@@ -155,18 +178,57 @@ def validate_bader_true_results(
         raise ValueError("Bader populations contain non-finite values")
     if tolerance < 0 or not math.isfinite(tolerance):
         raise ValueError("tolerance must be finite and non-negative")
+    if expected_electron_count is not None and not math.isfinite(float(expected_electron_count)):
+        raise ValueError("expected_electron_count must be finite")
+    charge_tol = tolerance if charge_tolerance is None else float(charge_tolerance)
+    if not math.isfinite(charge_tol) or charge_tol < 0:
+        raise ValueError("charge_tolerance must be finite and non-negative")
+    if expected_total_charge is not None and not math.isfinite(float(expected_total_charge)):
+        raise ValueError("expected_total_charge must be finite")
     total = float(populations.sum())
     residual = None if expected_electron_count is None else total - float(expected_electron_count)
+
+    observed_charge = None
+    expected_charge = expected_total_charge
+    charge_residual = None
+    if "bader_net_charge" in results.columns:
+        charges = pd.to_numeric(results["bader_net_charge"], errors="coerce").to_numpy(dtype=float)
+        if not np.isfinite(charges).all():
+            raise ValueError("Bader net charges contain non-finite values")
+        observed_charge = float(charges.sum())
+        if "valence_electrons" in results.columns:
+            valences_for_check = pd.to_numeric(results["valence_electrons"], errors="coerce").to_numpy(dtype=float)
+            if not np.isfinite(valences_for_check).all():
+                raise ValueError("Bader valence-electron counts contain non-finite values")
+            expected_populations = valences_for_check - charges
+            if not np.allclose(populations, expected_populations, atol=tolerance, rtol=0):
+                raise ValueError("Bader populations do not match the declared valence-electron/charge convention")
+            if expected_charge is None and expected_electron_count is not None:
+                expected_charge = float(valences_for_check.sum()) - float(expected_electron_count)
+        if expected_charge is not None:
+            charge_residual = observed_charge - float(expected_charge)
+    elif expected_charge is not None:
+        raise ValueError("expected_total_charge requires a bader_net_charge column")
+
     if residual is not None and abs(residual) > tolerance:
         raise ValueError("Bader electron-population residual exceeds tolerance")
+    if charge_residual is not None and abs(charge_residual) > charge_tol:
+        raise ValueError("Bader net-charge residual exceeds charge_tolerance")
     return {
         "method": "true_bader_density_basin",
         "atom_count": len(results),
         "electron_population_sum": total,
         "expected_electron_count": expected_electron_count,
         "population_residual": residual,
-        "tolerance": tolerance,
-        "passed": residual is None or abs(residual) <= tolerance,
+        "population_tolerance": tolerance,
+        "net_charge_sum": observed_charge,
+        "expected_total_charge": expected_charge,
+        "charge_residual": charge_residual,
+        "charge_tolerance": charge_tol,
+        "passed": (
+            (residual is None or abs(residual) <= tolerance)
+            and (charge_residual is None or abs(charge_residual) <= charge_tol)
+        ),
     }
 
 
@@ -187,8 +249,8 @@ def normalize_cp2k_pdos(
     paths = [Path(item) for item in pdos_paths]
     if not paths or any(not item.is_file() for item in paths):
         raise FileNotFoundError("all supplied CP2K PDOS files must exist")
-    if sigma_hartree <= 0 or grid_step_hartree <= 0:
-        raise ValueError("sigma_hartree and grid_step_hartree must be positive")
+    if not math.isfinite(float(sigma_hartree)) or not math.isfinite(float(grid_step_hartree)) or sigma_hartree <= 0 or grid_step_hartree <= 0:
+        raise ValueError("sigma_hartree and grid_step_hartree must be positive and finite")
     mode = str(energy_alignment).lower()
     if mode not in {"fermi", "vacuum"}:
         raise ValueError("energy_alignment must be 'fermi' or 'vacuum'")
@@ -236,6 +298,7 @@ def normalize_cp2k_pdos(
             "energy_unit": "eV",
             "energy_alignment": mode,
             "spin_channels": channels,
+            "spin_channels_by_source": {str(path): channel for path, channel in zip(paths, channels)},
             "projection_columns": [str(col) for col in frame.columns if col != energy_col],
             "sigma_hartree": float(sigma_hartree),
             "grid_step_hartree": float(grid_step_hartree),
@@ -245,12 +308,23 @@ def normalize_cp2k_pdos(
     }
 
 
-def read_cube(path: str | Path) -> dict[str, Any]:
-    """Read one scalar Gaussian cube field and retain its geometry/grid metadata."""
+def read_cube(
+    path: str | Path,
+    *,
+    field_quantity: str = "unspecified",
+) -> dict[str, Any]:
+    """Read one scalar Gaussian cube field and retain its geometry/grid metadata.
+
+    Set field_quantity to electron_density, electrostatic_potential or spin_density
+    when known. The unspecified default preserves the legacy generic reader.
+    """
     source = Path(path)
     if not source.is_file():
         raise FileNotFoundError(source)
     lines = source.read_text(encoding="utf-8", errors="replace").splitlines()
+    quantity = str(field_quantity).lower()
+    if quantity not in {"unspecified", "electron_density", "electrostatic_potential", "spin_density"}:
+        raise ValueError("field_quantity must identify a supported scalar field or unspecified")
     if len(lines) < 6:
         raise ValueError("cube file is truncated before its grid header")
     atom_fields = lines[2].split()
@@ -303,6 +377,7 @@ def read_cube(path: str | Path) -> dict[str, Any]:
         "origin": origin,
         "grid_dimensions": tuple(dimensions),
         "coordinate_unit": coordinate_unit,
+        "field_quantity": quantity,
         "voxel_vectors": np.asarray(vectors, dtype=float),
         "atoms": atom_records,
         "values": data.reshape(tuple(dimensions)),
@@ -317,7 +392,11 @@ def validate_cube_compatibility(
     tolerance: float = 1.0e-8,
 ) -> dict[str, Any]:
     """Check grid origin, dimensions, voxel vectors and ordered atom records."""
+    if not math.isfinite(float(tolerance)) or tolerance < 0:
+        raise ValueError("tolerance must be finite and non-negative")
     reasons = []
+    if first.get("field_quantity", "unspecified") != second.get("field_quantity", "unspecified"):
+        reasons.append("field_quantity_mismatch")
     if first["grid_dimensions"] != second["grid_dimensions"]:
         reasons.append("grid_dimensions_mismatch")
     if first.get("coordinate_unit", "bohr") != second.get("coordinate_unit", "bohr"):
@@ -332,6 +411,7 @@ def validate_cube_compatibility(
         for index, (left, right) in enumerate(zip(first["atoms"], second["atoms"])):
             if (
                 left["atomic_number"] != right["atomic_number"]
+                or not math.isclose(float(left["nuclear_charge"]), float(right["nuclear_charge"]), abs_tol=tolerance, rel_tol=0)
                 or not np.allclose(left["xyz"], right["xyz"], atol=tolerance, rtol=0)
             ):
                 reasons.append(f"atom_mapping_mismatch_at_{index}")
@@ -367,6 +447,8 @@ def detect_vacuum_plateau(
         raise ValueError("coordinates and potential must be equal-length 1D arrays")
     if not np.isfinite(z).all() or not np.isfinite(values).all():
         raise ValueError("vacuum profile contains non-finite values")
+    if not all(math.isfinite(float(v)) for v in (z_min, z_max, max_spread, max_abs_slope)):
+        raise ValueError("vacuum interval and tolerances must be finite")
     if z_min >= z_max or max_spread < 0 or max_abs_slope < 0:
         raise ValueError("vacuum interval and tolerances are invalid")
     if not np.all(np.diff(z) > 0):
@@ -421,6 +503,8 @@ def ase_harmonic_thermochemistry(
     mode_scope: str,
     selected_atom_indices: Sequence[int] = (),
     frozen_atom_indices: Sequence[int] = (),
+    masses_amu: Sequence[float] | None = None,
+    constraint_metadata: Mapping[str, Any] | None = None,
     imaginary_mode_policy: str = "error",
     near_zero_cm1: float = 1.0,
 ) -> dict[str, Any]:
@@ -435,6 +519,26 @@ def ase_harmonic_thermochemistry(
         raise ValueError("full_system cannot also declare frozen support atoms")
     if imaginary_mode_policy not in {"error", "exclude"}:
         raise ValueError("imaginary_mode_policy must be error or exclude")
+    if not math.isfinite(float(near_zero_cm1)) or near_zero_cm1 < 0:
+        raise ValueError("near_zero_cm1 must be finite and non-negative")
+    selected_indices = list(selected_atom_indices)
+    frozen_indices = list(frozen_atom_indices)
+    for name, indices in (("selected_atom_indices", selected_indices), ("frozen_atom_indices", frozen_indices)):
+        if any(isinstance(index, bool) or not isinstance(index, (int, np.integer)) or index < 0 for index in indices):
+            raise ValueError(f"{name} must contain non-negative integer indices")
+        if len(set(indices)) != len(indices):
+            raise ValueError(f"{name} must not contain duplicate indices")
+    if set(selected_indices) & set(frozen_indices):
+        raise ValueError("selected and frozen atom indices must be disjoint")
+    if constraint_metadata is not None and not isinstance(constraint_metadata, Mapping):
+        raise ValueError("constraint_metadata must be a mapping")
+    masses = None
+    if masses_amu is not None:
+        masses = np.asarray(masses_amu, dtype=float)
+        if masses.ndim != 1 or not len(masses) or not np.isfinite(masses).all() or np.any(masses <= 0):
+            raise ValueError("masses_amu must be a finite 1D sequence of positive masses")
+        if any(index >= len(masses) for index in selected_indices + frozen_indices):
+            raise ValueError("atom index is outside masses_amu")
     values = np.asarray(frequencies_cm1, dtype=float)
     if values.ndim != 1 or not np.isfinite(values).all():
         raise ValueError("frequencies_cm1 must be a finite 1D sequence")
@@ -463,8 +567,12 @@ def ase_harmonic_thermochemistry(
         "imaginary_mode_policy": imaginary_mode_policy,
         "temperature_K": float(temperature_K),
         "mode_scope": mode_scope,
-        "selected_atom_indices": list(selected_atom_indices),
-        "frozen_atom_indices": list(frozen_atom_indices),
+        "frequency_unit": "cm^-1",
+        "energy_unit": "eV",
+        "selected_atom_indices": selected_indices,
+        "frozen_atom_indices": frozen_indices,
+        "masses_amu": None if masses is None else masses.tolist(),
+        "constraint_metadata": dict(constraint_metadata or {}),
         "zpe_eV": zpe,
         "internal_energy_eV": internal,
         "entropy_eV_per_K": entropy,
@@ -472,4 +580,98 @@ def ase_harmonic_thermochemistry(
         "thermochemistry_engine": "ASE HarmonicThermo",
         "ideal_gas_treatment": False,
         "mode_scope_assumption": "Input frequencies already correspond to the declared selected/frozen-atom subspace.",
+    }
+
+
+def ase_vibrational_analysis(
+    atoms: Any,
+    *,
+    mode_scope: str,
+    selected_atom_indices: Sequence[int] = (),
+    frozen_atom_indices: Sequence[int] = (),
+    name: str | Path = "ase-vibrations",
+    delta: float = 0.01,
+    nfree: int = 2,
+    method: str = "standard",
+    direction: str = "central",
+    cleanup: bool = False,
+) -> dict[str, Any]:
+    """Run local ASE finite-difference Vibrations for a declared atom subspace.
+
+    This wrapper uses the calculator already attached to the ASE Atoms object.
+    It performs no remote scheduling. Returned frequencies are in cm^-1 and
+    may contain negative values for imaginary modes; pass them to
+    ase_harmonic_thermochemistry with an explicit imaginary-mode policy.
+    """
+    if mode_scope not in {"adsorbate_subspace", "full_system"}:
+        raise ValueError("mode_scope must be adsorbate_subspace or full_system")
+    if mode_scope == "adsorbate_subspace" and not selected_atom_indices:
+        raise ValueError("adsorbate_subspace requires explicit selected_atom_indices")
+    if mode_scope == "full_system" and (selected_atom_indices or frozen_atom_indices):
+        raise ValueError("full_system cannot declare a selected subset or frozen support atoms")
+    if not math.isfinite(float(delta)) or delta <= 0:
+        raise ValueError("delta must be positive and finite")
+    if nfree not in {2, 4}:
+        raise ValueError("nfree must be 2 or 4")
+    if not hasattr(atoms, "get_masses") or not hasattr(atoms, "get_positions"):
+        raise TypeError("atoms must be an ASE Atoms-like object")
+    if getattr(atoms, "calc", None) is None:
+        raise ValueError("ASE Atoms must have a calculator attached")
+
+    selected = list(selected_atom_indices)
+    frozen = list(frozen_atom_indices)
+    for label, indices in (("selected_atom_indices", selected), ("frozen_atom_indices", frozen)):
+        if any(isinstance(index, bool) or not isinstance(index, (int, np.integer)) or index < 0 for index in indices):
+            raise ValueError(f"{label} must contain non-negative integer indices")
+        if len(set(indices)) != len(indices):
+            raise ValueError(f"{label} must not contain duplicate indices")
+    if set(selected) & set(frozen):
+        raise ValueError("selected and frozen atom indices must be disjoint")
+    masses = np.asarray(atoms.get_masses(), dtype=float)
+    if masses.ndim != 1 or not np.isfinite(masses).all() or np.any(masses <= 0):
+        raise ValueError("ASE Atoms must have finite positive atomic masses")
+    if any(index >= len(masses) for index in selected + frozen):
+        raise ValueError("atom index is outside the ASE Atoms object")
+
+    try:
+        from ase.vibrations import Vibrations
+    except ImportError as exc:
+        raise ImportError("ASE is optional; install chem-scitoolkit[chem]") from exc
+    indices = selected if mode_scope == "adsorbate_subspace" else None
+    vibrations = Vibrations(
+        atoms,
+        indices=indices,
+        name=str(name),
+        delta=float(delta),
+        nfree=int(nfree),
+    )
+    vibrations.run()
+    frequencies = np.asarray(
+        vibrations.get_frequencies(method=method, direction=direction),
+        dtype=complex,
+    )
+    # ASE returns frequencies in cm^-1; represent imaginary modes as
+    # negative real wavenumbers so the thermochemistry policy can classify them.
+    frequencies_cm1 = [
+        float(value.real) if abs(float(value.imag)) < 1.0e-10 else -abs(float(value.imag))
+        for value in frequencies
+    ]
+    constraints = [repr(item) for item in getattr(atoms, "constraints", [])]
+    if cleanup:
+        vibrations.clean()
+    return {
+        "frequencies_cm1": frequencies_cm1,
+        "frequency_unit": "cm^-1",
+        "mode_scope": mode_scope,
+        "selected_atom_indices": selected,
+        "frozen_atom_indices": frozen,
+        "masses_amu": masses.tolist(),
+        "constraint_metadata": {"ase_constraints": constraints},
+        "vibration_engine": "ASE Vibrations finite differences",
+        "delta_angstrom": float(delta),
+        "nfree": int(nfree),
+        "method": method,
+        "direction": direction,
+        "imaginary_mode_count": int(np.count_nonzero(np.asarray(frequencies_cm1) < 0)),
+        "mode_scope_assumption": "The ASE calculator and attached Atoms constraints define the force model; the selected indices define the displaced subspace.",
     }

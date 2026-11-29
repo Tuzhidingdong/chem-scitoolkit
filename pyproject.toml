@@ -72,6 +72,7 @@ dev = [
     "pytest>=7.0.0",
     "build>=1.0.0",
     "twine>=4.0.0",
+    "ase>=3.22.0",
 ]
 
 [project.scripts]
