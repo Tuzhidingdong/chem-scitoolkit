@@ -118,3 +118,14 @@ The preferred entry point for new workflows is `my_sci_toolkit.simulation.multiw
 
 Available post-processing wrappers are `run_bader_charge_analysis`, `run_hirshfeld_charge_analysis`, `generate_elf_grid`, `run_esp_surface_analysis`, `calculate_pdos`, `calculate_ldos_atom` and `calculate_cohp_fragments`. Their required input types and output-validation behavior are documented in the Multiwfn integration guide. In particular, Bader requires electron density (not just coordinates), while ELF/ESP/PDOS/LDOS/COHP require a compatible wavefunction-bearing file. Hirshfeld values must never be treated as Bader basin populations.
 
+
+
+### CP2K output prerequisites (Multiwfn-first generator)
+
+
+- Bader / density difference: `E_DENSITY_CUBE ON` (GPW exports valence density; label the density kind in the Bader wrapper).
+- ELF and Hirshfeld: `MO_MOLDEN ON` for the Multiwfn-first pathway. CP2K 2025.2 also provides native `ELF_CUBE` and `HIRSHFELD` print sections, but they are not selected by this Multiwfn-driven configuration.
+- ESP surface, PDOS, LDOS, COHP, COOP and IBSI: `MO_MOLDEN ON` for wavefunction/orbital data; complete the post-processing with the matching Multiwfn wrapper.
+- Each print block is explicitly set to section parameter `ON`; no output is assumed from a bare empty print subsection.
+- For CP2K 2025.2 finite-system MT, provide the approved cell dimensions. The manual restricts MT to 0D/2D and warns that the cell must not be smaller than twice the cluster size. The package records the selected cell but does not infer or approve the minimum cell margin.
+

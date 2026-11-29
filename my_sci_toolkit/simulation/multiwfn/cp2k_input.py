@@ -54,17 +54,17 @@ ALLOWED_PERIODICITY = {"NONE", "X", "Y", "Z", "XY", "XZ", "YZ", "XYZ"}
 POSTPROCESSING_OUTPUTS = {
     "BADER": {"E_DENSITY_CUBE"},
     "DENSITY_DIFFERENCE": {"E_DENSITY_CUBE"},
-    "HIRSHFELD": {"HIRSHFELD"},
+    "HIRSHFELD": {"MO_MOLDEN"},
     "ELF": {"MO_MOLDEN"},
-    "ESP_SURFACE": {"MO_MOLDEN", "V_HARTREE_CUBE"},
-    "PDOS": {"MO_MOLDEN", "PDOS"},
+    "ESP_SURFACE": {"MO_MOLDEN"},
+    "PDOS": {"MO_MOLDEN"},
     "LDOS": {"MO_MOLDEN"},
     "COHP": {"MO_MOLDEN"},
     "COOP": {"MO_MOLDEN"},
     "IBSI": {"MO_MOLDEN"},
 }
 SUPPORTED_PRINT_SECTIONS = {
-    "E_DENSITY_CUBE", "V_HARTREE_CUBE", "MO_MOLDEN", "PDOS", "HIRSHFELD"
+    "E_DENSITY_CUBE", "ELF_CUBE", "V_HARTREE_CUBE", "MO_MOLDEN", "PDOS", "HIRSHFELD"
 }
 
 
@@ -348,7 +348,7 @@ def _apply_config(
 
     poisson = _section(dft, "POISSON")
     _set_keyword(poisson, "PERIODIC", str(config["poisson_periodicity"]).upper())
-    _set_keyword(poisson, "PSOLVER", str(config["poisson_solver"]).upper())
+    _set_keyword(poisson, "POISSON_SOLVER", str(config["poisson_solver"]).upper())
 
     scf = _section(dft, "SCF")
     _set_keyword(scf, "SCF_GUESS", config["scf_guess"])
@@ -440,7 +440,7 @@ def _apply_config(
     _replace_section(subsys, "KIND", kind_sections)
 
     print_section = _section(dft, "PRINT")
-    for section in ("MO_CUBES", "E_DENSITY_CUBE", "V_HARTREE_CUBE", "MO_MOLDEN", "PDOS", "HIRSHFELD", "MULLIKEN"):
+    for section in ("MO_CUBES", "E_DENSITY_CUBE", "ELF_CUBE", "V_HARTREE_CUBE", "MO_MOLDEN", "PDOS", "HIRSHFELD", "MULLIKEN"):
         print_section.pop("+" + section, None)
     requested = sorted(set(str(item).upper() for item in config["postprocessing"]))
     required = set()
@@ -450,7 +450,10 @@ def _apply_config(
     if unknown_print:
         raise ValueError("No CP2K output configuration is defined for: " + ", ".join(sorted(unknown_print)))
     for section in sorted(required):
-        _replace_section(print_section, section, {})
+        # CP2K print sections use a print-level SECTION_PARAMETERS enum.
+        # Set ON explicitly; a bare section can resolve to SILENT / not emit
+        # the scientific output required by the downstream analysis.
+        _replace_section(print_section, section, {"_": "ON"})
     return {
         "atom_count": atom_count,
         "assigned_atom_kind_labels": assigned_labels,
@@ -466,6 +469,7 @@ def _apply_config(
         },
         "requested_postprocessing": requested,
         "cp2k_print_sections": sorted(required),
+        "cp2k_print_levels": {section: "ON" for section in sorted(required)},
     }
 
 

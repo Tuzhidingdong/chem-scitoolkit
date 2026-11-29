@@ -181,7 +181,7 @@ file.
 | Hirshfeld | Wavefunction-bearing file, expected version and version-specific menu profile | **run_hirshfeld_charge_analysis()** | Requires caller-supplied menu commands and expected outputs; labels the method Hirshfeld, never Bader. |
 | ELF grid | Wavefunction .wfn, .wfx, .molden, .fchk, .fch or .mwfn, expected version and validated menu profile | **generate_elf_grid()** | Requires caller-supplied version-specific menu commands and validates an ELF cube output; grid_quality defaults to 2 (medium). |
 | ESP surface | Wavefunction-bearing file, expected version, validated menu profile and explicit positive surface isodensity (a.u.) | **run_esp_surface_analysis()** | Requires caller-supplied version-specific menu commands and validates the declared surface cube. |
-| PDOS | Wavefunction-bearing file, expected version and validated menu profile | **calculate_pdos()** | Requires explicit menu commands and expected output files. |
+| PDOS | Wavefunction-bearing file, expected version and validated menu profile | **calculate_pdos()** | Requires explicit menu commands and expected output files; CP2K `MO_MOLDEN ON` is the configured prerequisite. |
 | LDOS | Wavefunction-bearing file, one-based atom index, expected version and validated menu profile | **calculate_ldos_atom()** | Requires caller-supplied menu commands and declared output files. |
 | COHP / COOP | Wavefunction-bearing file and explicit fragment definitions | **calculate_cohp_fragments()** | Requires caller-supplied version-specific menu commands and expected outputs; stale hard-coded sequence is not silently used. |
 | IBSI | Wavefunction-bearing file and defined interacting fragments | **calculate_cohp_fragments(..., bonding_method="IBSI", menu_commands=..., expected_outputs=...)** | Reuses the generic fragment bonding workflow with a caller-supplied IBSI menu profile; no default sequence is assumed. |
@@ -209,15 +209,16 @@ zero exit code as proof that a result file exists.
 
 ## CP2K output selection driven by post-processing needs
 
-The generator includes only requested CP2K print sections:
+The generator includes only requested CP2K print sections and sets their section print level to `ON`. Merely inserting a print subsection without an explicit level can leave the required file unrequested at the selected global print level.
 
 | Requested analysis | CP2K output request |
 |---|---|
 | BADER / DENSITY_DIFFERENCE | **E_DENSITY_CUBE** |
-| HIRSHFELD | **HIRSHFELD** |
-| ELF / LDOS / COHP / COOP / IBSI | **MO_MOLDEN** |
-| ESP_SURFACE | **MO_MOLDEN**, **V_HARTREE_CUBE** |
-| PDOS | **MO_MOLDEN**, **PDOS** |
+| HIRSHFELD | **MO_MOLDEN ON** |
+| ELF | **MO_MOLDEN ON** |
+| LDOS / COHP / COOP / IBSI | **MO_MOLDEN ON** |
+| ESP_SURFACE | **MO_MOLDEN ON** (Multiwfn derives the surface potential from wavefunction data) |
+| PDOS | **MO_MOLDEN ON** (Multiwfn post-processes orbital data; no incomplete CP2K **&PDOS** block is emitted) |
 
 No post-processing output is requested unless the CalculationPlan explicitly
 contains a **postprocessing** list. Review disk size and whether the CP2K method
@@ -267,3 +268,26 @@ On a host with a licensed/authorized Multiwfn installation:
 
 Report this separately from synthetic tests. No real Multiwfn run, CP2K input
 execution or CP2K calculation is implied by the tests in this repository.
+
+
+## CP2K 2025.2 schema references used for the output map
+
+The following CP2K 2025.2 reference pages define the relevant input vocabulary and
+physical restrictions:
+
+- [POISSON](https://manual.cp2k.org/cp2k-2025_2-branch/CP2K_INPUT/FORCE_EVAL/DFT/POISSON.html): \`PERIODIC NONE\` is valid. \`MT\` is available for 0D and 2D systems; CP2K warns that results are wrong if the cell is smaller than twice the cluster size.
+- [PAIR_POTENTIAL](https://manual.cp2k.org/cp2k-2025_2-branch/CP2K_INPUT/FORCE_EVAL/DFT/KG_METHOD/XC/VDW_POTENTIAL/PAIR_POTENTIAL.html): \`DFTD3(BJ)\` is a valid D3 Becke-Johnson damping type; \`REFERENCE_FUNCTIONAL\` supplies the functional-dependent parameters.
+- [SCF](https://manual.cp2k.org/cp2k-2025_2-branch/CP2K_INPUT/FORCE_EVAL/DFT/SCF.html): CP2K exposes separate DIAGONALIZATION, MIXING, OT and SMEAR subsections.
+- [MO_MOLDEN](https://manual.cp2k.org/cp2k-2025_2-branch/CP2K_INPUT/FORCE_EVAL/DFT/PRINT/MO_MOLDEN.html): writes orbital data in Molden format; section parameters include ON/OFF/print-level modes.
+- [E_DENSITY_CUBE](https://manual.cp2k.org/cp2k-2025_2-branch/CP2K_INPUT/FORCE_EVAL/DFT/PRINT/E_DENSITY_CUBE.html): emits electronic density; for GPW it is valence-electron density, not an all-electron density.
+- [ELF_CUBE](https://manual.cp2k.org/cp2k-2025_2-branch/CP2K_INPUT/FORCE_EVAL/DFT/PRINT/ELF_CUBE.html): is the dedicated ELF grid output.
+- [HIRSHFELD](https://manual.cp2k.org/cp2k-2025_2-branch/CP2K_INPUT/FORCE_EVAL/DFT/PRINT/HIRSHFELD.html): requests Hirshfeld population analysis; this output is not Bader/QTAIM density-basin integration.
+- [V_HARTREE_CUBE](https://manual.cp2k.org/cp2k-2025_2-branch/CP2K_INPUT/FORCE_EVAL/DFT/PRINT/V_HARTREE_CUBE.html): is the Hartree potential generated by total density and has a documented sign convention. The present ESP pathway avoids treating this raw grid as a standalone physical ESP surface; it requests Molden orbital data for Multiwfn.
+
+These documentation checks support the input vocabulary only. The committed
+regression tests exercise a synthetic CP2K input template against
+\`cp2k-input-tools\`; no CP2K 2025 executable has accepted the final generated
+file in this environment. The MT cell-size warning is documented as a required
+scientific check by the CalculationPlan owner; the toolkit currently records
+the requested cell and Poisson options but does not infer a safe cell margin
+from a CIF on its own.

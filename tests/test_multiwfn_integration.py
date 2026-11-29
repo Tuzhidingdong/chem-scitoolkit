@@ -67,6 +67,10 @@ def test_runner_discovers_env_executable_and_validates_output_sha(tmp_path, monk
     monkeypatch.setenv("MULTIWFN_EXECUTABLE", str(exe))
     monkeypatch.setenv("MULTIWFN_FAKE_MODE", "write")
     monkeypatch.setenv("MULTIWFN_FAKE_OUTPUT", "result file.molden")
+    monkeypatch.setenv(
+        "MULTIWFN_FAKE_PAYLOAD",
+        "[Molden Format]\n[Atoms] AU\nC 1 6 0 0 0\n[MO]\nSym= A\nEne= -0.5\nSpin= Alpha\nOccup= 2.0\n",
+    )
 
     result = MultiwfnRunner().run_commands(
         source,
@@ -202,7 +206,7 @@ def test_finite_system_ast_application_preserves_sn_q14_and_limits_outputs():
                 "+MGRID": {},
                 "+POISSON": {},
                 "+SCF": {},
-                "+XC": {"+XC_FUNCTIONAL": {"_": "PBE"}},
+                "+XC": {"+XC_FUNCTIONAL": {"+PBE": {}}},
             },
             "+SUBSYS": {
                 "+CELL": {},
@@ -220,10 +224,11 @@ def test_finite_system_ast_application_preserves_sn_q14_and_limits_outputs():
     assert actual_kinds["Sn"]["POTENTIAL"] == "GTH-PBE-q14"
     assert actual_kinds["Cu"]["POTENTIAL"] == "GTH-PBE-q11"
     assert subsys["+COORD"]["*"][1][0] == "Sn"
-    assert dft["+POISSON"]["PSOLVER"] == "MT"
+    assert dft["+POISSON"]["POISSON_SOLVER"] == "MT"
     assert dft["+POISSON"]["PERIODIC"] == "NONE"
     assert dft["+XC"]["+VDW_POTENTIAL"]["+PAIR_POTENTIAL"]["TYPE"] == "DFTD3(BJ)"
     assert set(applied["cp2k_print_sections"]) == {"E_DENSITY_CUBE", "MO_MOLDEN"}
+    assert applied["cp2k_print_levels"] == {"E_DENSITY_CUBE": "ON", "MO_MOLDEN": "ON"}
     assert report["passed"] is True
 
 
@@ -269,7 +274,7 @@ def test_postprocessing_rejects_wrong_input_classes_and_unverified_menu_profiles
     assert generate_elf_grid(cif)["status"] == "INPUT_INVALID"
     assert calculate_cohp_fragments(cif)["status"] == "INPUT_INVALID"
     assert calculate_ldos_atom(cif, 1)["status"] == "INPUT_INVALID"
-    assert calculate_pdos(cif, menu_commands=["1"], expected_outputs=["pdos.dat"])["status"] == "INPUT_INVALID"
+    assert calculate_pdos(cif, menu_commands=["1"], expected_outputs=["pdos.dat"], expected_multiwfn_version="2026.7.15")["status"] == "INPUT_INVALID"
     assert run_hirshfeld_charge_analysis(cif, menu_commands=["1"], expected_outputs=["hirshfeld.txt"])["status"] == "INPUT_INVALID"
 
     # A valid density input still requires an installed-version menu profile.
@@ -438,7 +443,7 @@ def test_fake_multiwfn_then_real_cp2k_input_tools_ast_roundtrip(tmp_path, monkey
     final_text = Path(result["output_file"]).read_text(encoding="utf-8").upper()
     assert "GTH-PBE-Q14" in final_text
     assert "PERIODIC NONE" in final_text
-    assert "PSOLVER MT" in final_text
+    assert "POISSON_SOLVER MT" in final_text
     assert "DFTD3(BJ)" in final_text
 
 
