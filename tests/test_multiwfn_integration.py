@@ -7,9 +7,15 @@ from pathlib import Path
 
 import pytest
 
-from my_sci_toolkit.simulation.multiwfn.runner import MultiwfnRunner, bind_menu_commands
+from my_sci_toolkit.simulation.multiwfn.runner import (
+    MultiwfnRunner,
+    bind_menu_commands,
+    validate_scalar_density_cube,
+    _validate_output,
+)
 from my_sci_toolkit.simulation.multiwfn.cp2k_input import (
     _apply_config,
+    _assign_kind_labels,
     _validate_final_ast,
     generate_cp2k_input_multiwfn,
 )
@@ -24,9 +30,6 @@ from my_sci_toolkit.simulation.multiwfn.cohp_dos import (
     calculate_ldos_atom,
     calculate_pdos,
 )
-
-
-pytestmark = pytest.mark.skipif(os.name == "nt", reason="POSIX fake-executable fixture; Windows execution is covered by the local acceptance runbook.")
 
 
 def _fake_multiwfn(path: Path) -> Path:
@@ -60,6 +63,7 @@ def _fake_multiwfn(path: Path) -> Path:
     return path
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX fake-executable process fixture")
 def test_runner_discovers_env_executable_and_validates_output_sha(tmp_path, monkeypatch):
     exe = _fake_multiwfn(tmp_path / "Multiwfn fake")
     source = tmp_path / "input with spaces.cif"
@@ -98,6 +102,7 @@ def test_runner_discovers_env_executable_and_validates_output_sha(tmp_path, monk
     assert sources["original_cp2k_output"] == hashlib.sha256(cp2k_output.read_bytes()).hexdigest()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX fake-executable process fixture")
 def test_runner_does_not_accept_zero_return_code_without_expected_output(tmp_path, monkeypatch):
     exe = _fake_multiwfn(tmp_path / "Multiwfn")
     source = tmp_path / "input.cif"
@@ -110,6 +115,7 @@ def test_runner_does_not_accept_zero_return_code_without_expected_output(tmp_pat
     assert result["status"] == "OUTPUT_MISSING"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX fake-executable process fixture")
 def test_runner_reports_nonzero_exit_and_timeout(tmp_path, monkeypatch):
     exe = _fake_multiwfn(tmp_path / "Multiwfn")
     source = tmp_path / "input.cif"
@@ -132,6 +138,7 @@ def test_runner_reports_nonzero_exit_and_timeout(tmp_path, monkeypatch):
     assert timed["status"] == "TIMEOUT"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX fake-executable process fixture")
 def test_runner_validates_cube_and_molden_contents(tmp_path, monkeypatch):
     exe = _fake_multiwfn(tmp_path / "Multiwfn")
     source = tmp_path / "input.cif"
@@ -157,6 +164,7 @@ def test_runner_validates_cube_and_molden_contents(tmp_path, monkeypatch):
     assert valid["status"] == "SUCCESS"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX fake-executable process fixture")
 def test_runner_honours_authoritative_explicit_path_and_input_validation(tmp_path, monkeypatch):
     valid_exe = _fake_multiwfn(tmp_path / "Multiwfn")
     missing_exe = tmp_path / "missing" / "Multiwfn.exe"
@@ -296,6 +304,7 @@ def test_postprocessing_rejects_wrong_input_classes_and_unverified_menu_profiles
 
 
 def test_esp_elf_and_ldos_require_installed_version_menu_profiles(tmp_path):
+    sources = {"source_cp2k_input": "calc.inp", "source_cp2k_output": "calc.out"}
     molden = tmp_path / "wavefunction.molden"
     molden.write_text("[Molden Format]\n[Atoms] AU\nC 1 6 0 0 0\n[MO]\nSym= A\nEne= -0.5\nSpin= Alpha\nOccup= 2.0\n", encoding="utf-8")
     assert run_esp_surface_analysis(
@@ -308,6 +317,7 @@ def test_esp_elf_and_ldos_require_installed_version_menu_profiles(tmp_path):
 
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX fake-executable process fixture")
 def test_fake_multiwfn_then_real_cp2k_input_tools_ast_roundtrip(tmp_path, monkeypatch):
     pytest.importorskip("cp2k_input_tools.parser")
     cif = tmp_path / "real structure.cif"
@@ -466,6 +476,7 @@ def test_fake_multiwfn_then_real_cp2k_input_tools_ast_roundtrip(tmp_path, monkey
 
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX fake-executable process fixture")
 def test_version_preflight_rejects_menu_profile_before_sending_menu_indices(tmp_path, monkeypatch):
     exe = _fake_multiwfn(tmp_path / "Multiwfn")
     source = tmp_path / "input.cif"
@@ -512,3 +523,60 @@ def test_menu_profile_binds_scientific_parameters_and_rejects_unbound_values():
     )
     assert rendered is None
     assert missing == ["atom_index"]
+
+
+
+def test_executable_path_resolution_supports_paths_with_spaces_and_windows_exe_names(tmp_path, monkeypatch):
+    executable = tmp_path / "Program Files" / "Multiwfn.exe"
+    executable.parent.mkdir()
+    executable.write_bytes(b"placeholder executable path for resolver test")
+    monkeypatch.setenv("MULTIWFN_EXECUTABLE", str(executable))
+    runner = MultiwfnRunner()
+    assert runner.executable_path == executable.resolve()
+
+    monkeypatch.delenv("MULTIWFN_EXECUTABLE")
+    monkeypatch.setattr(
+        "my_sci_toolkit.simulation.multiwfn.runner.shutil.which",
+        lambda name: str(executable) if name == "Multiwfn.exe" else None,
+    )
+    discovered = MultiwfnRunner()
+    assert discovered.executable_path == executable.resolve()
+
+
+
+def test_cif_atom_labels_map_to_element_kind_definitions_without_cross_element_mixup():
+    coordinate_section = {
+        "*": [
+            ["Cu1", "0.0", "0.0", "0.0"],
+            ["Sn2", "1.0", "1.0", "1.0"],
+        ]
+    }
+    kinds = {
+        "Cu": {"element": "Cu", "basis_set": "BASIS_CU", "potential": "GTH-PBE-q11", "valence_electrons": 11},
+        "Sn": {"element": "Sn", "basis_set": "BASIS_SN", "potential": "GTH-PBE-q14", "valence_electrons": 14},
+    }
+    atom_count, labels = _assign_kind_labels(coordinate_section, kinds, None)
+    assert atom_count == 2
+    assert labels == ["Cu", "Sn"]
+    assert coordinate_section["*"][0][0] == "Cu"
+    assert coordinate_section["*"][1][0] == "Sn"
+
+
+
+def test_scalar_cube_validation_accepts_negative_voxel_count_unit_marker(tmp_path):
+    cube = tmp_path / "density.cube"
+    cube.write_text(
+        "cube title\ncomment\n0 0 0 0\n-2 1 0 0\n2 0 1 0\n2 0 0 1\n"
+        "0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8\n",
+        encoding="utf-8",
+    )
+    assert validate_scalar_density_cube(cube) == (True, "VALID_SCALAR_DENSITY_GRID")
+
+
+def test_cp2k_output_validator_accepts_unnamed_end_sections_for_ast_followup(tmp_path):
+    cp2k_input = tmp_path / "minimal.inp"
+    cp2k_input.write_text(
+        "&GLOBAL\n&END\n&FORCE_EVAL\n&SUBSYS\n&END\n&END\n",
+        encoding="utf-8",
+    )
+    assert _validate_output(cp2k_input, "cp2k_input") == (True, "VALID")

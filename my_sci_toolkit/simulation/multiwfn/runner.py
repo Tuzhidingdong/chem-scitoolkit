@@ -93,14 +93,18 @@ def validate_scalar_density_cube(path: str | Path) -> tuple[bool, str]:
             if atom_count_signed < 0:
                 return False, "MULTIORBITAL_CUBE_NOT_ELECTRON_DENSITY"
             atom_count = atom_count_signed
+            origin = [float(value) for value in atom_fields[1:4]]
+            if not all(math.isfinite(value) for value in origin):
+                return False, "CUBE_ORIGIN_NONFINITE"
             dimensions = []
             for line in header[3:6]:
                 fields = line.split()
                 if len(fields) < 4:
                     return False, "CUBE_GRID_HEADER_INVALID"
-                count = int(fields[0])
-                if count <= 0:
-                    return False, "CUBE_GRID_DIMENSION_INVALID"
+                count = abs(int(fields[0]))
+                vector = [float(value) for value in fields[1:4]]
+                if count <= 0 or not all(math.isfinite(value) for value in vector) or not any(value != 0 for value in vector):
+                    return False, "CUBE_GRID_DIMENSION_OR_VECTOR_INVALID"
                 dimensions.append(count)
             for _ in range(atom_count):
                 atom_line = next(handle, "")
@@ -208,8 +212,10 @@ def _validate_output(path: Path, kind: str = "auto") -> tuple[bool, str]:
                 return False, "WFX_SIGNATURE_MISSING"
         elif selected == "cp2k_input":
             text = path.read_text(encoding="utf-8", errors="replace")
-            required = ("&GLOBAL", "&FORCE_EVAL", "&SUBSYS", "&END GLOBAL", "&END FORCE_EVAL")
-            if not all(token in text.upper() for token in required):
+            upper = text.upper()
+            required = ("&GLOBAL", "&FORCE_EVAL", "&SUBSYS")
+            end_sections = re.findall(r"^\s*&END(?:\s+[A-Z0-9_+-]+)?\s*$", upper, flags=re.MULTILINE)
+            if not all(token in upper for token in required) or len(end_sections) < 3:
                 return False, "CP2K_INPUT_REQUIRED_SECTIONS_MISSING"
         elif selected in {"text", "nonempty"}:
             # Non-empty, UTF-8-decodable text is the minimum integrity check.

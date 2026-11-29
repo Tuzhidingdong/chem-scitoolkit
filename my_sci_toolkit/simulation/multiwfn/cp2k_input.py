@@ -262,10 +262,11 @@ def _assign_kind_labels(
                 raise ValueError(f"Malformed CP2K coordinate record at atom {index + 1}")
             current_label = tokens[0]
             chosen = str(atom_kind_labels[index]) if atom_kind_labels is not None else current_label
+            actual_element = _element_symbol(current_label)
             if atom_kind_labels is None and chosen not in kind_definitions:
                 element_candidates = [
                     label for label, definition in kind_definitions.items()
-                    if str(definition.get("element", "")).casefold() == chosen.casefold()
+                    if _element_symbol(str(definition.get("element", ""))).casefold() == actual_element.casefold()
                 ]
                 if len(element_candidates) == 1:
                     chosen = element_candidates[0]
@@ -274,7 +275,6 @@ def _assign_kind_labels(
                     f"Coordinate label {current_label!r} has no exact KIND definition; "
                     "supply an explicit atom_kind_labels mapping"
                 )
-            actual_element = _element_symbol(current_label)
             declared_element = _element_symbol(str(kind_definitions[chosen]["element"]))
             if actual_element.casefold() != declared_element.casefold():
                 raise ValueError(
@@ -287,10 +287,11 @@ def _assign_kind_labels(
             tokens = list(row)
             current_label = str(tokens[0])
             chosen = str(atom_kind_labels[index]) if atom_kind_labels is not None else current_label
+            actual_element = _element_symbol(current_label)
             if atom_kind_labels is None and chosen not in kind_definitions:
                 element_candidates = [
                     label for label, definition in kind_definitions.items()
-                    if str(definition.get("element", "")).casefold() == chosen.casefold()
+                    if _element_symbol(str(definition.get("element", ""))).casefold() == actual_element.casefold()
                 ]
                 if len(element_candidates) == 1:
                     chosen = element_candidates[0]
@@ -299,7 +300,6 @@ def _assign_kind_labels(
                     f"Coordinate label {current_label!r} has no exact KIND definition; "
                     "supply an explicit atom_kind_labels mapping"
                 )
-            actual_element = _element_symbol(current_label)
             declared_element = _element_symbol(str(kind_definitions[chosen]["element"]))
             if actual_element.casefold() != declared_element.casefold():
                 raise ValueError(
@@ -543,10 +543,20 @@ def _validate_final_ast(
         raise ValueError("Final CP2K AST does not contain exactly one FORCE_EVAL")
     dft = _section(force_eval, "DFT")
     subsys = _section(force_eval, "SUBSYS")
-    if str(dft.get("BASIS_SET_FILE_NAME", "")) != str(config["basis_file_name"]):
-        raise ValueError("Final BASIS_SET_FILE_NAME differs from the approved CalculationPlan")
-    if str(dft.get("POTENTIAL_FILE_NAME", "")) != str(config["potential_file_name"]):
-        raise ValueError("Final POTENTIAL_FILE_NAME differs from the approved CalculationPlan")
+
+    def _single_keyword_value(value: Any) -> Any:
+        # cp2k-input-tools returns repeating CP2K keywords as one-item lists,
+        # even when only one path is present in the generated input.
+        if isinstance(value, (list, tuple)):
+            return value[0] if len(value) == 1 else value
+        return value
+
+    actual_basis_file = _single_keyword_value(dft.get("BASIS_SET_FILE_NAME"))
+    actual_potential_file = _single_keyword_value(dft.get("POTENTIAL_FILE_NAME"))
+    if str(actual_basis_file) != str(config["basis_file_name"]):
+        raise ValueError(f"Final BASIS_SET_FILE_NAME differs from the approved CalculationPlan: {actual_basis_file!r}")
+    if str(actual_potential_file) != str(config["potential_file_name"]):
+        raise ValueError(f"Final POTENTIAL_FILE_NAME differs from the approved CalculationPlan: {actual_potential_file!r}")
     if str(global_section.get("PRINT_LEVEL", "")).upper() != str(config["print_level"]).upper():
         raise ValueError("Final PRINT_LEVEL differs from the approved CalculationPlan")
     cell = _section(subsys, "CELL")
