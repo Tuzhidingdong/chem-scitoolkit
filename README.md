@@ -170,17 +170,21 @@ The skill automatically loads runbooks and API instructions for:
 
 | Module / API | Key Parameters | Description | Example Usage |
 |---|---|---|---|
-| `cp2k.build_cp2k_from_cif` | `cif_path, output_inp="cp2k.inp", run_type="GEO_OPT", functional="PBE"` | Reads crystal CIF and builds complete production CP2K input cards | `build_cp2k_from_cif("aimd.cif", "cp2k.inp")` |
-| `cp2k.CP2KInputBuilder` | `project_name, run_type, functional, cutoff_ry=400` | Modular CP2K input builder with OT, QS, and basis configurations | `CP2KInputBuilder().build_from_structure(cell, atoms)` |
+| `cp2k.generate_cp2k_input_multiwfn` | CIF, approved CalculationPlan, KIND definitions, version-specific menu commands | **Preferred CP2K input path**: Multiwfn generates the input; cp2k-input-tools applies and reparses approved AST changes; raw/final inputs and SHA provenance are retained | See [Multiwfn-first CP2K integration](docs/MULTIWFN_CP2K_INTEGRATION.md) |
+| `cp2k.build_cp2k_from_cif` | `cif_path, output_inp="cp2k.inp", run_type="GEO_OPT", functional="PBE"` | Legacy compatibility helper using CP2KInputBuilder; use only when explicitly selected | `build_cp2k_from_cif("aimd.cif", "cp2k.inp")` |
+| `cp2k.CP2KInputBuilder` | `project_name, run_type, functional, cutoff_ry=400` | Legacy/explicit backup builder. Retained for existing callers; not the preferred new workflow | `CP2KInputBuilder().build_from_structure(cell, atoms)` |
 | `cp2k.generate_distance_colvar` | `atom_a, atom_b, colvar_id=1` | Generates CP2K collective variable (COLVAR) blocks for metadynamics | `block = generate_distance_colvar(1, 2)` |
 | `cp2k.CP2KParser` | `log_path: str \| Path` | Extracts final total energies, SCF iteration histories, and convergence states | `e = CP2KParser("cp2k.out").get_final_energy()` |
 | `vasp.write_vasp_inputs` | `output_dir, incar_params=None, kpoints_mesh=(3,3,1)` | Automatically creates clean VASP INCAR and KPOINTS files | `write_vasp_inputs("./calc", incar_params={"ENCUT": 500})` |
 | `vasp.VASPParser` | `log_path: str \| Path` | Parses OUTCAR & OSZICAR to extract ionic step trajectories and TOTEN | `e_tot = VASPParser("OUTCAR").get_final_energy()` |
 | `orca.write_orca_input` | `output_path, atoms, method="B3LYP", basis="def2-SVP", task="Opt Freq"` | Creates complete ORCA molecular input cards with CPCM solvation | `write_orca_input("orca.inp", atoms, task="Opt Freq")` |
 | `orca.ORCAParser` | `log_path: str \| Path` | Parses ORCA output logs to extract harmonic vibrational frequencies | `freqs = ORCAParser("orca.out").parse_vibrational_frequencies()` |
-| `multiwfn.MultiwfnRunner` | `custom_path=None` | Auto-detects local Multiwfn.exe binary and executes headless batch workflows | `runner = MultiwfnRunner(); res = runner.run_commands(...)` |
-| `multiwfn.run_bader_charge_analysis` | `cube_file, multiwfn_path=None` | Automates Multiwfn Basin analysis for Bader atomic charge integration | `run_bader_charge_analysis("density.cube")` |
-| `multiwfn.calculate_cohp_fragments` | `wfn_file, fragment_1="e Fe", fragment_2="e Te", energy_range="-12,4,2"` | Automates crystal orbital Hamilton population (COHP) between two fragments | `calculate_cohp_fragments("aimd.wfn", "e Fe", "e Te")` |
+| `multiwfn.MultiwfnRunner` | `multiwfn_path=None` or `MULTIWFN_EXECUTABLE` | Uses isolated per-run working directories, the supported `-silent` flag, timeout/return-code checks and output SHA validation | `MultiwfnRunner().run_commands(..., expected_outputs=["result.cube"])` |
+| `multiwfn.run_bader_charge_analysis` | Scalar electron-density `.cube`, explicit `density_kind`, expected version and validated menu profile | Runs true density-basin/QTAIM workflow and preserves raw console output; population parsing/atom-order validation is separate | `run_bader_charge_analysis("density.cube", density_kind="electron_density", menu_commands=...)` |
+| `multiwfn.run_hirshfeld_charge_analysis` | Wavefunction file, approved menu commands and expected outputs | Separate Hirshfeld workflow; never represented as Bader | See integration guide |
+| `multiwfn.generate_elf_grid`, `run_esp_surface_analysis` | Signature-checked wavefunction input, expected version and validated menu commands; ESP requires explicit surface isodensity | Generates and validates ELF / ESP cube outputs | See integration guide |
+| `multiwfn.calculate_pdos`, `calculate_ldos_atom` | Signature-checked wavefunction file, expected Multiwfn version and expected output files | Validates input type and declared outputs; menu compatibility remains version-specific | See integration guide |
+| `multiwfn.calculate_cohp_fragments` | Wavefunction, both fragment definitions, energy range, method (COHP/COOP/IBSI), expected Multiwfn version, version-validated menu profile and expected outputs | Reuses one fail-closed fragment workflow for COHP, COOP or IBSI | See integration guide |
 | `lammps.write_lammps_data` | `output_path, box_bounds, atoms, masses, title=...` | Writes full-style standard LAMMPS *.data coordinate and topology files | `write_lammps_data("system.data", box, atoms, masses)` |
 | `lammps.LAMMPSInputBuilder` | `data_file, timestep_fs=1.0, ensemble="nvt", steps=50000` | Builds control scripts for TIP4P/2005 water models and classical MD | `LAMMPSInputBuilder().build_tip4p_water_script()` |
 | `ml_potentials.generate_mace_training_command` | `name, train_file, valid_file, r_max=5.0, batch_size=16` | Generates CLI training commands for MACE equivariant neural potentials | `cmd = generate_mace_training_command(...)` |
@@ -281,8 +285,22 @@ fig_alpha = plot_conversion_alpha(
     save_path="./outputs/conversion_alpha.png",
 )
 
-# 3. Build CP2K input file directly from crystal structure
-build_cp2k_from_cif("aimd.cif", output_inp="./outputs/cp2k.inp", run_type="GEO_OPT")
+# 3. Preferred: Multiwfn-first CP2K input from CIF using an approved plan
+from my_sci_toolkit.simulation.multiwfn import generate_cp2k_input_multiwfn
+
+cp2k_result = generate_cp2k_input_multiwfn(
+    "aimd.cif",
+    "./outputs/cp2k.inp",
+    calculation_config=approved_plan["calculation_config"],
+    kind_definitions=approved_plan["kind_definitions"],
+    menu_commands=approved_plan["multiwfn_menu_commands"],
+    atom_kind_labels=approved_plan.get("atom_kind_labels"),
+)
+if cp2k_result["status"] != "SUCCESS":
+    raise RuntimeError(cp2k_result["message"])
+
+# Legacy compatibility only: explicit CP2KInputBuilder alternative
+# build_cp2k_from_cif("aimd.cif", output_inp="./outputs/cp2k_legacy.inp", run_type="GEO_OPT")
 
 # 4. Natural language agent execution with free local LLM
 agent = Agent(backend="auto")

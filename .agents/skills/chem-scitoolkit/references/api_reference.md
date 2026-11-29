@@ -7,18 +7,19 @@ This reference documents the modules, classes, and primary functions available i
 ## 1. Simulation (`my_sci_toolkit.simulation`)
 
 ### 1.1 CP2K (`my_sci_toolkit.simulation.cp2k`)
-- **`CP2KInputBuilder(calc_type="GEO_OPT", project_name="cp2k_calc", ...)`**:
-  - Builds structured CP2K `.inp` files for geometry optimization, cell optimization, and molecular dynamics.
-  - Supports Quickstep DFT, GAPW, GPW, DZVP-MOLOPT basis sets, and GTH pseudopotentials.
-  - Generates periodic Poisson solvers, OT (Orbital Transformation) or diagonalization preconditioners.
-- **`build_cp2k_from_cif(cif_path, output_inp_path, ...)`**:
-  - Automatically parses crystal structures from `.cif` and configures cell parameters and atomic coordinates.
+- **`generate_cp2k_input_multiwfn(cif_path, output_inp, calculation_config, kind_definitions, menu_commands, ...)`**:
+  - Preferred new CP2K input path: Multiwfn reads CIF and produces the raw CP2K input; the optional `cp2k-input-tools` AST layer applies only approved CalculationPlan values, reparses the final input and records provenance/SHA-256.
+  - Requires explicit Multiwfn version, CP2K target version, cell/boundary conditions, Poisson solver, charge/spin, XC/dispersion, cutoffs, SCF, basis/potential and post-processing request list. Missing scientific values fail with `PARAMETER_NOT_CONFIGURED`.
+  - Multiwfn failures never fall back silently to the old builder. The raw `.inp` is retained beside the final `.inp`.
+- **`CP2KInputBuilder.build_finite_system(...)` / `build_cp2k_from_cif(...)`**:
+  - Retained as compatibility and explicitly selected backup interfaces; not the preferred new workflow.
+  - Existing behavior and public signatures are preserved.
 - **`parse_cp2k_hirshfeld_charges(log_path)`**:
   - Extracts atomic Hirshfeld charges, alpha/beta populations, and spin moments into a pandas DataFrame.
 - **`load_bader_charges(charges_path)`**:
   - Ingests Bader charges from `bader_charges.csv` or `baderkit_results.json`.
 - **`calibrate_bader_from_hirshfeld(hirshfeld_df, atom_valences, scaling_factors=None)`**:
-  - Calibrates QTAIM topological Bader charges using self-consistent Hirshfeld populations and atomic valence electrons with lattice charge neutrality preservation.
+  - Deprecated compatibility helper only. Its output is a calibrated Hirshfeld estimate, not a genuine density-basin Bader result.
 - **`read_cp2k_energy_trajectory(ener_file_path)`**:
   - Parses `.ener` files returning `(time_ps, temp_k, total_energy_au)`.
 - **`read_cp2k_colvar(colvar_file_path)`**:
@@ -33,9 +34,14 @@ This reference documents the modules, classes, and primary functions available i
 - **`ORCAParser`**: Extracts final single-point energies, harmonic frequencies, and thermochemical corrections (zero-point energy, enthalpy, Gibbs free energy).
 
 ### 1.4 Multiwfn (`my_sci_toolkit.simulation.multiwfn`)
-- **`MultiwfnRunner`**: Batch execution wrapper for automated Multiwfn analyses.
-- **`charge_bader`**: Computes Bader partition grids from electron density cube files (`.cube`).
-- **`cohp_dos`**: Generates DOS, PDOS, COHP, and COOP curves from wavefunction files (.fchk, .molden).
+- **`MultiwfnRunner`**: Resolves an external executable using explicit path, `MULTIWFN_EXECUTABLE` or PATH; launches `-silent` in an isolated per-run directory; records version, commands, stdout/stderr, return code and SHA-256; validates declared outputs before `SUCCESS`.
+- **`generate_cp2k_input_multiwfn`**: Preferred CP2K input generator. Needs CIF, complete approved CalculationPlan fields, explicit KIND definitions and version-specific menu commands; keeps raw Multiwfn input and final AST-corrected `.inp` plus provenance.
+- **`run_bader_charge_analysis(cube_file, density_kind, menu_commands)`**: Performs Multiwfn density-basin/Bader workflow only on a validated scalar Cube that the caller explicitly identifies as electron density. Menu commands must be checked against the installed release and paired with an explicit expected Multiwfn version; a read-only preflight identifies the version before any menu index is sent. Current wrapper preserves the raw console result; parsing atom populations and calling `validate_bader_true_results` remain a separate step.
+- **`run_hirshfeld_charge_analysis(wavefunction_file, menu_commands, expected_outputs)`**: A separate Hirshfeld path; never reported as Bader.
+- **`generate_elf_grid`, `run_esp_surface_analysis`**: Require signature-checked wavefunction input, an expected Multiwfn version, and a menu profile; validate the generated cube output. ESP additionally requires an explicit surface isodensity.
+- **`calculate_pdos`, `calculate_ldos_atom`**: Require signature-checked wavefunction/occupation data, expected Multiwfn version, a version-validated menu profile and declared output paths.
+- **`calculate_cohp_fragments`**: Supports `bonding_method="COHP"`, `"COOP"` or `"IBSI"`; it requires a wavefunction, explicit fragment definitions and energy range, expected Multiwfn version, version-validated menu commands and expected output files. The historical hard-coded sequence is not assumed compatible across releases.
+- **Limit**: A CIF is not a wavefunction or electron-density cube. Wavefunction and scalar Cube inputs are checked for structural content, not only filename suffix. Multiwfn menu profiles must be validated against the installed release and provide its explicit expected version. See `docs/MULTIWFN_CP2K_INTEGRATION.md`.
 
 ### 1.5 LAMMPS (`my_sci_toolkit.simulation.lammps`)
 - **`LAMMPSInputBuilder`**: Generates `.in` scripts for NVE, NVT, NPT MD simulations with thermostating/barostating.
@@ -104,3 +110,11 @@ This reference documents the modules, classes, and primary functions available i
   - Simulates phase transformation kinetics using the Avrami-Erofeev / JMAK model ($\alpha(t) = 1 - \exp(-(kt)^n)$).
 - **`ReactionEnergyProfile(intermediates, energies)`**:
   - Generates reaction pathway energy diagrams with transition states ($\text{TS}$) and reaction intermediates.
+
+
+## 1.8 Multiwfn-first CP2K / post-processing API
+
+The preferred entry point for new workflows is `my_sci_toolkit.simulation.multiwfn.generate_cp2k_input_multiwfn()`. It returns a structured status and, on success, the raw Multiwfn input path/SHA, final CP2K `.inp` path/SHA, applied CalculationPlan settings, validation report and provenance JSON path/SHA. The caller remains responsible for supplying an approved menu profile for the installed Multiwfn version. The optional AST layer requires `chem-scitoolkit[dft]` (cp2k-input-tools 0.9.3; Python 3.10+).
+
+Available post-processing wrappers are `run_bader_charge_analysis`, `run_hirshfeld_charge_analysis`, `generate_elf_grid`, `run_esp_surface_analysis`, `calculate_pdos`, `calculate_ldos_atom` and `calculate_cohp_fragments`. Their required input types and output-validation behavior are documented in the Multiwfn integration guide. In particular, Bader requires electron density (not just coordinates), while ELF/ESP/PDOS/LDOS/COHP require a compatible wavefunction-bearing file. Hirshfeld values must never be treated as Bader basin populations.
+

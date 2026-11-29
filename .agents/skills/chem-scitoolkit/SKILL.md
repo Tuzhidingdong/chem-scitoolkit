@@ -72,26 +72,33 @@ For full API signatures and parameter tables, see [references/api_reference.md](
 
 ## Standard Runbooks & Workflows
 
-### 1. DFT Post-Processing: Bader Charge Analysis
-Extract and calibrate Bader charges from CP2K calculations or Multiwfn outputs:
+### 1. Multiwfn-first CP2K input generation
 
-```python
-from my_sci_toolkit.simulation.cp2k import (
-    parse_cp2k_hirshfeld_charges,
-    load_bader_charges,
-    calibrate_bader_from_hirshfeld,
-)
+For new CP2K input workflows, prefer **generate_cp2k_input_multiwfn()**:
 
-# Option A: Parse Hirshfeld charges directly from CP2K log
-hirsh_df = parse_cp2k_hirshfeld_charges("calc.out")
+- Input must be the real CIF (or another format explicitly supported by Multiwfn); do not synthesize a geometry from incomplete text.
+- Supply the approved CalculationPlan, exact KIND definitions, expected Multiwfn version and a locally validated version-specific menu command profile.
+- Scientific choices (cell, boundary conditions, Poisson solver, XC, dispersion, cutoffs, SCF, charge, multiplicity, UKS, basis and pseudopotentials) must be explicit. Missing values return **PARAMETER_NOT_CONFIGURED**.
+- The raw Multiwfn input is retained; only structured CP2K AST updates are allowed. The final input is reparsed and its SHA-256 is recorded.
+- Multiwfn failure is a failure. Never silently fall back to **CP2KInputBuilder.build_finite_system()**.
 
-# Option B: Calibrate topological Bader charges from Hirshfeld net charges
-valences = {"U": 14.0, "O": 6.0, "Ti": 12.0, "F": 7.0}
-bader_calibrated = calibrate_bader_from_hirshfeld(hirsh_df, atom_valences=valences)
+**CP2KInputBuilder** and **build_cp2k_from_cif()** remain available as legacy/explicit backup interfaces for existing callers. They are not the preferred new workflow.
 
-# Option C: Load directly from Multiwfn/baderkit output CSV/JSON
-bader_df = load_bader_charges("bader_charges.csv")
-```
+See [Multiwfn-first CP2K integration](../../../docs/MULTIWFN_CP2K_INTEGRATION.md) for required config fields, output-selection mapping and acceptance status.
+
+### 2. Multiwfn electronic-structure post-processing
+
+Use only the input type required by the requested analysis:
+
+- **True Bader/QTAIM**: **run_bader_charge_analysis()** requires a scalar electron-density cube, explicit **density_kind="electron_density"** (or another explicitly allowed density field), an expected Multiwfn version and a menu sequence validated against the installed release. The runner performs a quit-only version preflight before sending any menu index. It preserves raw output. The population table must still be parsed and passed through **validate_bader_true_results()** for atom order and electron-count checks.
+- **Hirshfeld**: **run_hirshfeld_charge_analysis()** is a separate method and requires a version-specific menu profile plus expected outputs. Never label Hirshfeld or a Hirshfeld calibration as Bader.
+- **ELF**: **generate_elf_grid()** requires a wavefunction-bearing file and validates the generated cube.
+- **ESP surface**: **run_esp_surface_analysis()** requires a wavefunction-bearing file and validates its cube output.
+- **PDOS / LDOS**: require MO/occupation data from a compatible wavefunction file and declared output paths.
+- **COHP / COOP / IBSI**: require wavefunction data, explicit fragment definitions and energy range. Select **bonding_method="COHP"**, **"COOP"** or **"IBSI"** and supply only menu commands validated against the installed version; no old hard-coded default menu sequence is assumed.
+- **CIF coordinates alone are not a wavefunction or electron density**. Do not route a CIF into Bader, ELF, PDOS, LDOS or COHP.
+
+**estimate_hirshfeld_charges()** and the deprecated **calibrate_bader_from_hirshfeld()** remain compatibility/estimate interfaces. They do not produce genuine Bader basin populations.
 
 ### 2. Publication-Grade Figure Styling (Nature / JACS Standard)
 Enforce publication typography, axis tick marks, and color palettes:
@@ -159,10 +166,15 @@ fit_result = fit_peaks(x_data, corrected_y, model="voigt", peak_guesses=[520.0, 
 
 ## Explicit finite-system CP2K and DFT post-processing interfaces
 
-- Use \`CP2KInputBuilder.build_finite_system\` only with explicit structure, charge, multiplicity, cell/Poisson periodicity and KIND-specific element, basis and pseudopotential definitions. Different KIND labels may represent the same element with different basis/potential assignments. Open-shell parity validation requires explicit valence-electron metadata.
-- Use \`validate_cp2k_output\` with the requested task type. Program termination, SCF convergence, force output and geometry-optimization completion are separate checks. A scheduler's COMPLETED state is not scientific success.
-- True Bader results must originate from a density-basin calculation and pass atom-order/population validation. \`estimate_hirshfeld_charges\` is explicitly approximate and requires caller-supplied calibration values. The legacy \`calibrate_bader_from_hirshfeld\` name remains for API compatibility, emits a deprecation warning and must not be described as a Bader calculation.
-- \`normalize_cp2k_pdos\` delegates broadening to the optional \`cp2k-output-tools\` executable. Preserve spin-channel, projection, eV energy-axis and source-hash metadata. Vacuum alignment requires an independently validated vacuum plateau and explicit vacuum-minus-Fermi offset.
+- Use **generate_cp2k_input_multiwfn()** as the preferred new path. The caller must provide the approved, version-specific Multiwfn menu sequence and every scientific CalculationPlan parameter. The API retains the raw generated .inp, applies exact AST edits using **cp2k-input-tools**, reparses the final input, and records input/output hashes. No CP2K process is started.
+- **CP2KInputBuilder.build_finite_system()** and **build_cp2k_from_cif()** are retained for compatibility and explicit alternative use. Never silently fall back to them after a Multiwfn failure.
+- For finite non-periodic clusters, supply **cell_periodicity="NONE"**, **poisson_periodicity="NONE"** and the approved **poisson_solver="MT"** explicitly. No padded box dimensions are inferred by the toolkit.
+- The KIND map must provide element, basis set, exact pseudopotential label and valence electron count. Preserve the approved Sn pseudopotential exactly (for example, **GTH-PBE-q14**); never change q14 to q4.
+- **validate_cp2k_output()** checks task-specific output completion separately from scheduler exit status. This package does not launch HPC jobs or CP2K calculations.
+- True Bader results must originate from density-basin analysis and pass **validate_bader_true_results()** for atom order/population validity. **estimate_hirshfeld_charges()** is an explicitly approximate Hirshfeld estimate. **calibrate_bader_from_hirshfeld()** remains only for compatibility and must never be described as a true Bader calculation.
+- **normalize_cp2k_pdos()** delegates broadening to the optional **cp2k-output-tools** executable. Preserve spin-channel, projection, eV energy-axis and source-hash metadata. Vacuum alignment requires an independently validated vacuum plateau and explicit vacuum-minus-Fermi offset.
 - Cube scalar-field subtraction is allowed only after grid dimensions, origin, voxel vectors and ordered atom mappings match. Cube syntax alone cannot determine whether a field is electron density or electrostatic potential.
-- \`ase_harmonic_thermochemistry\` is a thin ASE HarmonicThermo wrapper. Declare the selected mode subspace, frozen-atom scope, temperature and imaginary-mode policy. Input frequencies must already correspond to that declared subspace.
-- Use \`apply_figure_profile\` only when the user or caller explicitly selects a profile. Existing figure styling defaults are unchanged when no profile is applied. Do not hard-code a particular journal, composition or chemical system as the universal default.
+- **ase_harmonic_thermochemistry()** is a thin ASE HarmonicThermo wrapper. Declare the selected mode subspace, frozen-atom scope, temperature and imaginary-mode policy. Input frequencies must already correspond to that declared subspace.
+- Only add post-processing output requests that match the user's stated analysis. The CP2K input generator maps Bader to electron-density cube, Hirshfeld to Hirshfeld output, and wavefunction analyses to Molden/related outputs. Do not request all large files unconditionally.
+- Multiwfn menu availability can differ by release. A wrapper returning **UNSUPPORTED_WORKFLOW** is preferable to guessing menu indices. See the integration guide for real-binary acceptance boundaries.
+
