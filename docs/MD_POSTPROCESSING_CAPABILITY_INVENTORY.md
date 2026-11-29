@@ -145,7 +145,7 @@ CP2K 官方参考：
 - [CP2K 2025.2 FORCES](https://manual.cp2k.org/cp2k-2025_2-branch/CP2K_INPUT/MOTION/PRINT/FORCES.html)
 - [CP2K 2025.2 RESTART](https://manual.cp2k.org/cp2k-2025_2-branch/CP2K_INPUT/MOTION/PRINT/RESTART.html)
 - [CP2K MD outputs overview](https://github.com/cp2k/cp2k/blob/master/docs/methods/sampling/molecular_dynamics.md)
-- [ASE Extended XYZ format](https://ase-deploy-c805d8.gitlab.io/ase/io/formatoptions.html#extxyz)
+- [ASE Extended XYZ format](https://ase-lib.org/ase/io/formatoptions.html#extxyz)
 - [ASE CP2K DCD / restart readers](https://ase.gitlab.io/ase/_modules/ase/io/cp2k.html)
 
 ## 6. 外部分析库与 Skills 评估
@@ -187,6 +187,7 @@ MDAnalysis 资源：
 资源：
 - [freud 3.6.1 PyPI metadata](https://pypi.org/project/freud-analysis/3.6.1/)
 - [freud RDF API / normalization modes](https://freud.readthedocs.io/en/v3.6.1/modules/density.html)
+- [freud MSD API / window and direct modes](https://freud.readthedocs.io/en/v3.6.1/modules/msd.html)
 - [freud v3 migration notes](https://freud.readthedocs.io/en/v3.6.1/gettingstarted/migration.html)
 
 ### 6.3 MDTraj
