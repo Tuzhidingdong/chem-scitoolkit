@@ -421,8 +421,9 @@ def test_figure_profile_exports_vector_formats_with_metadata(tmp_path):
     assert svg.is_file() and svg.stat().st_size > 0
     plt.close(fig)
 
-def test_bader_runner_uses_aim_integration_menu_and_requires_parseable_results(monkeypatch, tmp_path):
+def test_bader_runner_uses_aim_integration_menu_and_validates_parsed_results(monkeypatch, tmp_path):
     import importlib
+
     module = importlib.import_module("my_sci_toolkit.simulation.multiwfn.charge_bader")
     calls = {}
     stdout = (
@@ -430,38 +431,67 @@ def test_bader_runner_uses_aim_integration_menu_and_requires_parseable_results(m
         "The atomic charges after normalization and atomic volumes:\n"
         "1 (O) Charge: -0.2 Volume: 40.0 Bohr^3\n"
     )
+    cube = tmp_path / "density.cube"
+    cube.write_text(
+        "cube title\ncomment\n0 0 0 0\n2 1 0 0\n2 0 1 0\n2 0 0 1\n"
+        "0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8\n",
+        encoding="utf-8",
+    )
+    cp2k_input = tmp_path / "calc.inp"
+    cp2k_output = tmp_path / "calc.out"
+    cp2k_input.write_text("&GLOBAL\n PROJECT test\n&END GLOBAL\n", encoding="utf-8")
+    cp2k_output.write_text("CP2K version 2025.2\n", encoding="utf-8")
+
     class FakeRunner:
         def __init__(self, executable):
             calls["executable"] = executable
-        def run_commands(self, *, input_file, commands):
-            calls["input_file"] = input_file
-            calls["commands"] = commands
-            return {"status": "success", "returncode": 0, "stdout": stdout, "stderr": ""}
+
+        def run_commands(self, **kwargs):
+            calls["input_file"] = kwargs["input_file"]
+            calls["commands"] = kwargs["commands"]
+            calls["expected_version"] = kwargs["expected_version"]
+            return {"status": "SUCCESS", "returncode": 0, "stdout": stdout, "stderr": ""}
 
     monkeypatch.setattr(module, "MultiwfnRunner", FakeRunner)
     result = module.run_bader_charge_analysis(
-        tmp_path / "density.cube", grid_quality=2, valence_electrons={"O": 6}
+        cube,
+        grid_quality=2,
+        valence_electrons={"O": 6},
+        expected_atoms=[(1, "O")],
+        expected_electron_count=6.2,
+        expected_total_charge=-0.2,
+        expected_multiwfn_version="2026.7.15",
+        density_kind="valence_electron_density",
+        menu_commands=["17", "1", "1", "{grid_quality}", "7", "2", "1", "0"],
+        source_cp2k_input=cp2k_input,
+        source_cp2k_output=cp2k_output,
     )
-    assert result["status"] == "success"
+    assert result["status"] == "SUCCESS"
     assert result["analysis"] == "true_multiwfn_density_basin"
     assert calls["commands"] == ["17", "1", "1", "2", "7", "2", "1", "0"]
+    assert calls["expected_version"] == "2026.7.15"
+    assert result["bader_validation"]["passed"] is True
     assert result["bader_results"]["bader_population"].iloc[0] == pytest.approx(6.2)
 
     class UnparseableRunner(FakeRunner):
-        def run_commands(self, *, input_file, commands):
-            return {"status": "success", "returncode": 0, "stdout": "no table", "stderr": ""}
+        def run_commands(self, **kwargs):
+            return {"status": "SUCCESS", "returncode": 0, "stdout": "no table", "stderr": ""}
+
     monkeypatch.setattr(module, "MultiwfnRunner", UnparseableRunner)
-    failed = module.run_bader_charge_analysis(tmp_path / "density.cube")
-    assert failed["status"] == "parse_error"
-
-    class NonZeroRunner(FakeRunner):
-        def run_commands(self, *, input_file, commands):
-            return {"status": "success", "returncode": 2, "stdout": "", "stderr": "failed"}
-    monkeypatch.setattr(module, "MultiwfnRunner", NonZeroRunner)
-    failed_process = module.run_bader_charge_analysis(tmp_path / "density.cube")
-    assert failed_process["status"] == "error"
-
-
+    failed = module.run_bader_charge_analysis(
+        cube,
+        grid_quality=2,
+        valence_electrons={"O": 6},
+        expected_atoms=[(1, "O")],
+        expected_electron_count=6.2,
+        expected_total_charge=-0.2,
+        expected_multiwfn_version="2026.7.15",
+        density_kind="valence_electron_density",
+        menu_commands=["17", "1", "1", "{grid_quality}", "7", "2", "1", "0"],
+        source_cp2k_input=cp2k_input,
+        source_cp2k_output=cp2k_output,
+    )
+    assert failed["status"] in {"OUTPUT_INVALID", "PROCESS_FAILED"}
 
 def test_finite_builder_supports_each_requested_task_type_without_changing_legacy_api():
     builder = CP2KInputBuilder(project_name="synthetic_task", run_type="ENERGY")

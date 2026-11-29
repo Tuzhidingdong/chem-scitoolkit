@@ -673,7 +673,10 @@ def _validate_final_ast(
     for label, definition in kind_definitions.items():
         item = by_label[label]
         for field, key in (("element", "ELEMENT"), ("basis_set", "BASIS_SET"), ("potential", "POTENTIAL")):
-            if str(item.get(key)) != str(definition[field]):
+            actual_value = item.get(key)
+            if isinstance(actual_value, (list, tuple)):
+                actual_value = actual_value[0] if len(actual_value) == 1 else actual_value
+            if str(actual_value) != str(definition[field]):
                 raise ValueError(f"Final KIND {label}.{field} differs from the approved value")
     print_section = dft.get("+PRINT", {})
     if not isinstance(print_section, dict):
