@@ -8,6 +8,7 @@ This reference documents the modules, classes, and primary functions available i
 
 ### 1.1 CP2K (`my_sci_toolkit.simulation.cp2k`)
 - **`CP2KInputBuilder.build_finite_system(atoms, cell, *, kind_definitions, ...)`**: additive molecular/cluster input builder; supports explicit cell/Poisson periodicity, coordinate centering, per-KIND basis and pseudopotential, charge/multiplicity/UKS, XC/dispersion, cutoff, OT/diagonalization, smearing, added MOs, mixing, print sections and ENERGY/ENERGY_FORCE/GEO_OPT. The legacy `build_from_structure` API is unchanged.
+- **`validate_cp2k_executable(executable=None)`**: separately probes a CP2K binary with `--version` (default names: `cp2k`, `cp2k.psmp`, `cp2k.popt`, `cp2k.sopt`); never starts a scientific calculation.
 - **`validate_cp2k_input(path, base_dir=None)`**: optional `cp2klint` validation; reports unavailable tool or the linter's actual result.
 - **`validate_cp2k_output(path, run_type)`**: task-aware termination/SCF/final-energy/force/optimization checks. GEO_OPT requires final-step atomic forces and maximum/RMS force metrics. The legacy `CP2KParser.is_converged()` remains backward-compatible and is not a task-specific success gate.
 - **`parse_cp2k_hirshfeld_charges(log_path)`**: extracts CP2K Hirshfeld charges and spin populations.

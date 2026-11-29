@@ -14,6 +14,74 @@ import numpy as np
 import pandas as pd
 
 
+def validate_cp2k_executable(
+    executable: str | Path | None = None,
+) -> dict[str, Any]:
+    """Probe the CP2K executable/version without starting a calculation.
+
+    If no executable is supplied, search common serial/shared/MPI binary names.
+    This runtime check is deliberately separate from cp2klint input validation.
+    """
+    candidates = (
+        [str(executable)]
+        if executable is not None
+        else ["cp2k", "cp2k.psmp", "cp2k.popt", "cp2k.sopt"]
+    )
+    resolved = None
+    selected = None
+    for candidate in candidates:
+        resolved = shutil.which(candidate)
+        if resolved:
+            selected = candidate
+            break
+    if resolved is None:
+        return {
+            "status": "unavailable",
+            "executable": None,
+            "cp2k_version": None,
+            "returncode": None,
+            "message": f"CP2K executable not found (searched: {', '.join(candidates)})",
+            "parser_version": "chem-scitoolkit-executable-check/1.0.0",
+        }
+    try:
+        completed = subprocess.run(
+            [resolved, "--version"],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+    except OSError as exc:
+        return {
+            "status": "failed",
+            "executable": resolved,
+            "cp2k_version": None,
+            "returncode": None,
+            "message": str(exc),
+            "parser_version": "chem-scitoolkit-executable-check/1.0.0",
+        }
+    version_text = f"{completed.stdout or ''}\n{completed.stderr or ''}".strip()
+    version_match = re.search(r"CP2K version\s+([^\s(]+)", version_text, re.IGNORECASE)
+    if completed.returncode != 0:
+        status = "failed"
+        message = "CP2K --version returned a non-zero exit code"
+    elif version_match is None:
+        status = "version_unrecognized"
+        message = "CP2K executable did not report a recognizable version string"
+    else:
+        status = "passed"
+        message = None
+    return {
+        "status": status,
+        "executable": resolved,
+        "executable_name": selected,
+        "cp2k_version": version_match.group(1) if version_match else None,
+        "returncode": completed.returncode,
+        "version_output": version_text,
+        "message": message,
+        "parser_version": "chem-scitoolkit-executable-check/1.0.0",
+    }
+
+
 def validate_cp2k_input(
     input_path: str | Path,
     *,

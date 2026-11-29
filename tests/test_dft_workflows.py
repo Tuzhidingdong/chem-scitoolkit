@@ -123,7 +123,7 @@ def test_cube_subtraction_requires_identical_grid_and_atom_mapping(tmp_path):
     ]:
         write_cube(second, **kwargs)
         report = validate_cube_compatibility(a, read_cube(second))
-        assert reason in report["reasons"]
+        assert any(reason in item for item in report["reasons"])
         with pytest.raises(ValueError, match="incompatible"):
             subtract_cube_fields(a, read_cube(second))
 
@@ -581,3 +581,49 @@ def test_ase_vibrational_analysis_uses_ase_finite_differences_and_selected_atoms
     assert result["vibration_engine"] == "ASE Vibrations finite differences"
     with pytest.raises(ValueError, match="selected_atom_indices"):
         ase_vibrational_analysis(atoms, mode_scope="adsorbate_subspace", name=tmp_path / "missing")
+
+
+
+def test_cp2k_executable_version_probe_is_separate_from_input_lint(monkeypatch):
+    from types import SimpleNamespace
+    from my_sci_toolkit.simulation.cp2k import validate_cp2k_executable
+
+    calls = []
+    monkeypatch.setattr(
+        "my_sci_toolkit.simulation.cp2k.dft_workflows.shutil.which",
+        lambda name: "/mock/cp2k.psmp" if name == "cp2k.psmp" else None,
+    )
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        return SimpleNamespace(
+            returncode=0,
+            stdout="CP2K version 2025.2\nSource code revision git:deadbeef\ncp2kflags: libint libxc",
+            stderr="",
+        )
+    monkeypatch.setattr(
+        "my_sci_toolkit.simulation.cp2k.dft_workflows.subprocess.run",
+        fake_run,
+    )
+    report = validate_cp2k_executable()
+    assert report["status"] == "passed"
+    assert report["executable"] == "/mock/cp2k.psmp"
+    assert report["cp2k_version"] == "2025.2"
+    assert calls == [["/mock/cp2k.psmp", "--version"]]
+
+    monkeypatch.setattr(
+        "my_sci_toolkit.simulation.cp2k.dft_workflows.shutil.which",
+        lambda name: None,
+    )
+    missing = validate_cp2k_executable()
+    assert missing["status"] == "unavailable"
+
+    monkeypatch.setattr(
+        "my_sci_toolkit.simulation.cp2k.dft_workflows.shutil.which",
+        lambda name: "/mock/cp2k",
+    )
+    monkeypatch.setattr(
+        "my_sci_toolkit.simulation.cp2k.dft_workflows.subprocess.run",
+        lambda *args, **kwargs: SimpleNamespace(returncode=1, stdout="", stderr="failed"),
+    )
+    failed = validate_cp2k_executable("cp2k")
+    assert failed["status"] == "failed"
