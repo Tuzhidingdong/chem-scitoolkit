@@ -174,7 +174,7 @@ validate_cp2k_output(log_path, run_type) 解析已有 CP2K log，支持 ENERGY�
 
     input_path = Path(prepared_input_path)
     input_path.parent.mkdir(parents=True, exist_ok=True)
-    input_path.write_text(input_text, encoding="utf-8", newline="\n")
+    input_path.write_text(input_text, encoding="utf-8")
 
     try:
         lint = validate_cp2k_input(input_path, base_dir=input_path.parent)
