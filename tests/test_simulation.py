@@ -53,22 +53,28 @@ def test_slurm_script_generator():
     assert "mpirun -np 64 vasp_std" in slurm_vasp
 
 
-def test_calibrate_bader_from_hirshfeld():
+def test_legacy_hirshfeld_calibration_is_deprecated_and_preserves_residual():
     import pandas as pd
     from my_sci_toolkit.simulation.cp2k import calibrate_bader_from_hirshfeld
 
     hirsh_data = {
-        "atom_id": [1, 2, 3],
-        "element": ["U", "O", "O"],
-        "net_charge": [1.45, -0.725, -0.725]
+        "atom_id": [1, 2],
+        "element": ["H", "O"],
+        "net_charge": [0.2, -0.1]
     }
     df = pd.DataFrame(hirsh_data)
-    valences = {"U": 14.0, "O": 6.0}
-    bader_df = calibrate_bader_from_hirshfeld(df, atom_valences=valences)
+    valences = {"H": 1.0, "O": 6.0}
+    with pytest.warns(DeprecationWarning, match="not a true Bader"):
+        estimate = calibrate_bader_from_hirshfeld(
+            df, atom_valences=valences, scaling_factors={"H": 1.5, "O": 2.0}
+        )
 
-    assert "bader_net_charge" in bader_df.columns
-    assert "bader_population" in bader_df.columns
-    assert len(bader_df) == 3
-    # Check charge neutrality
-    assert abs(bader_df["bader_net_charge"].sum()) < 1e-4
+    assert "bader_net_charge" in estimate.columns
+    assert "bader_population" in estimate.columns
+    assert len(estimate) == 2
+    assert estimate["charge_method"].iloc[0] == "legacy_approximate_calibrated_hirshfeld_not_true_bader"
+    # No default chemical-specific scale or automatic residual redistribution.
+    assert estimate["bader_net_charge"].sum() == pytest.approx(0.1)
+    with pytest.raises(ValueError, match="explicit scaling_factors"):
+        calibrate_bader_from_hirshfeld(df, atom_valences=valences)
 
