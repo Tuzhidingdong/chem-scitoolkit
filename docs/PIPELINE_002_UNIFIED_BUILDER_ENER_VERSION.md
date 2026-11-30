@@ -6,7 +6,7 @@
 - Integration branch: integration/002-unified-builder-ener-20261130
 - Builder source baseline: PR #1 exact commit fcdb0405b0336a50bab46947039a700505a2a00a
 - Reader migration source: PR #5 exact commit 9fdc9d8010b854fd0a79daf912738150d4044f05
-- Delivery PR: https://github.com/Tuzhidingdong/chem-scitoolkit/pulls
+- Delivery PR: https://github.com/Tuzhidingdong/chem-scitoolkit/pull/9
 
 The runtime implementation commit is installable directly; do not pin a moving branch name.
 
