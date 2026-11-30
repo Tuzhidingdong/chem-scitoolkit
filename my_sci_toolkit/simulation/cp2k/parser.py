@@ -55,16 +55,61 @@ def read_cp2k_colvar(colvar_log_path: str | Path) -> pd.DataFrame:
     return df
 
 
+CP2K_ENERGY_COLUMNS = (
+    "step",
+    "time_fs",
+    "kinetic_energy_au",
+    "temperature_k",
+    "potential_energy_au",
+    "conserved_quantity_au",
+    "used_time_s",
+)
+
+
+def read_cp2k_energy_file(ener_file_path: str | Path) -> pd.DataFrame:
+    """Read all seven columns of a CP2K MD *.ener file into a named DataFrame.
+
+    Columns and units are: step (dimensionless), time_fs, kinetic_energy_au,
+    temperature_k, potential_energy_au, conserved_quantity_au, and used_time_s.
+    The conserved quantity is ensemble-dependent; it is not a universally
+    interchangeable label for the physical system's total energy. For NVE it
+    can coincide with the system energy, while thermostatted ensembles include
+    the corresponding extended-system contributions.
+
+    CP2K writes the potential energy in column 5 and the conserved quantity in
+    column 6 (one-based column numbers), as defined in md_energies.F.
+    """
+    p = Path(ener_file_path)
+    if not p.exists():
+        raise FileNotFoundError(f"Energy file not found: {p}")
+    df = pd.read_csv(p, sep=r"\s+", comment="#", header=None, engine="python")
+    if df.shape[1] != len(CP2K_ENERGY_COLUMNS):
+        raise ValueError(
+            "Expected a CP2K MD .ener file with exactly 7 data columns "
+            f"(step, time, kinetic, temperature, potential, conserved quantity, used time); "
+            f"found {df.shape[1]} columns in {p}"
+        )
+    df.columns = CP2K_ENERGY_COLUMNS
+    return df
+
+
 def read_cp2k_energy_trajectory(ener_file_path: str | Path) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Parse CP2K *.ener trajectory (Step, Time [fs], Kinetic [a.u.], Temperature [K], Potential [a.u.], Total [a.u.])."""
+    """Read the legacy CP2K *.ener tuple as (time_ps, temperature_k, conserved_quantity_au).
+
+    Compatibility is intentional: the third array retains its original
+    positional meaning and values from zero-based column 5, CP2K's
+    Cons Qty[a.u.] field. It is an ensemble-dependent conserved quantity,
+    not universally the physical-system total energy. Use
+    read_cp2k_energy_file() for all seven explicitly named fields.
+    """
     p = Path(ener_file_path)
     if not p.exists():
         raise FileNotFoundError(f"Energy file not found: {p}")
     df = pd.read_csv(p, sep=r"\s+", comment="#", header=None, engine="python")
     time_ps = df.iloc[:, 1].to_numpy(dtype=float) / 1000.0
     temp_k = df.iloc[:, 3].to_numpy(dtype=float)
-    total_energy_au = df.iloc[:, 5].to_numpy(dtype=float)
-    return time_ps, temp_k, total_energy_au
+    conserved_quantity_au = df.iloc[:, 5].to_numpy(dtype=float)
+    return time_ps, temp_k, conserved_quantity_au
 
 
 def parse_cp2k_hirshfeld_charges(log_path: str | Path) -> pd.DataFrame:

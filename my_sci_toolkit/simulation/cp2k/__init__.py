@@ -28,6 +28,7 @@ from my_sci_toolkit.simulation.cp2k.dft_workflows import (
 from my_sci_toolkit.simulation.cp2k.parser import (
     CP2KParser,
     read_cp2k_colvar,
+    read_cp2k_energy_file,
     read_cp2k_energy_trajectory,
     parse_cp2k_hirshfeld_charges,
     load_bader_charges,
@@ -57,6 +58,7 @@ __all__ = [
     "ase_harmonic_thermochemistry",
     "CP2KParser",
     "read_cp2k_colvar",
+    "read_cp2k_energy_file",
     "read_cp2k_energy_trajectory",
     "parse_cp2k_hirshfeld_charges",
     "load_bader_charges",
